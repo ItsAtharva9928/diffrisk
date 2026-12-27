@@ -41,6 +41,8 @@ diffrisk/
 
 ## Build Order (Small Steps)
 
+Full tracked checklist lives in [`ROADMAP.md`](ROADMAP.md). Summary:
+
 1. Install Rust (`rustup`) & run `cargo init` + add MIT `LICENSE`.
 2. `diff.rs` — parse a unified diff string into `FileDiff` / `Hunk` structs + unit tests.
 3. `classify.rs` — add ~20 starter risk rules (paths + added/removed line patterns) + score explainer (`--explain`).
