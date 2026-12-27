@@ -1,5 +1,6 @@
 //! Deterministic risk rules and scoring for parsed `FileDiff` entries.
 
+use crate::config::Config;
 use crate::diff::{DiffLine, FileDiff, FileStatus};
 
 /// Metadata for a single built-in risk rule (single source of truth for IDs and weights).
@@ -190,7 +191,7 @@ impl Category {
 /// One deterministic reason why points were added to a file's risk score.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
-    pub rule_id: &'static str,
+    pub rule_id: String,
     pub points: u16,
     pub reason: String,
 }
@@ -216,10 +217,20 @@ pub struct DiffAssessment {
     pub files: Vec<FileAssessment>,
 }
 
-/// Assesses every file in a diff and sorts results deterministically:
-/// highest risk tier -> highest score -> alphabetical path.
+/// Assesses every file in a diff using default rules (no config overrides).
+#[allow(dead_code)]
 pub fn assess_diff(files: &[FileDiff]) -> DiffAssessment {
-    let mut assessed: Vec<FileAssessment> = files.iter().map(assess_file).collect();
+    assess_diff_with_config(files, &Config::default())
+}
+
+/// Assesses every non-ignored file in a diff using `config` overrides and custom rules.
+/// Sorts results deterministically: highest risk tier -> highest score -> alphabetical path.
+pub fn assess_diff_with_config(files: &[FileDiff], config: &Config) -> DiffAssessment {
+    let mut assessed: Vec<FileAssessment> = files
+        .iter()
+        .filter(|file| !config.is_ignored(&file.path.to_ascii_lowercase()))
+        .map(|file| assess_file_with_config(file, config))
+        .collect();
     assessed.sort_by(|a, b| {
         b.level
             .cmp(&a.level)
@@ -239,17 +250,25 @@ pub fn assess_diff(files: &[FileDiff]) -> DiffAssessment {
     }
 }
 
-/// Scores a single `FileDiff` using the built-in path, status, and line rules.
+/// Scores a single `FileDiff` using default rules (no config overrides).
+#[cfg(test)]
 pub fn assess_file(file: &FileDiff) -> FileAssessment {
+    assess_file_with_config(file, &Config::default())
+}
+
+/// Scores a single `FileDiff` using built-in rules plus `config` overrides and custom rules.
+pub fn assess_file_with_config(file: &FileDiff, config: &Config) -> FileAssessment {
     let path_lower = file.path.to_ascii_lowercase();
     let mut findings: Vec<Finding> = Vec::new();
 
-    let (category, skip_code_rules) = classify_path(&path_lower, &mut findings);
+    let (category, skip_code_rules) = classify_path(&path_lower, config, &mut findings);
 
     if !skip_code_rules {
-        apply_status_rules(file, category, &mut findings);
-        apply_line_rules(file, &path_lower, category, &mut findings);
+        apply_status_rules(file, category, config, &mut findings);
+        apply_line_rules(file, &path_lower, category, config, &mut findings);
     }
+
+    apply_custom_rules(file, &path_lower, config, &mut findings);
 
     let raw_score: u16 = findings.iter().map(|f| f.points).sum();
     let score = raw_score.min(100);
@@ -269,13 +288,13 @@ pub fn assess_file(file: &FileDiff) -> FileAssessment {
 
 /// Assigns a review category from the path and emits path-level risk findings.
 /// Returns `(category, skip_code_rules)`.
-fn classify_path(path: &str, findings: &mut Vec<Finding>) -> (Category, bool) {
+fn classify_path(path: &str, config: &Config, findings: &mut Vec<Finding>) -> (Category, bool) {
     if is_generated(path) {
         return (Category::Generated, true);
     }
 
     if is_lockfile(path) {
-        push_rule(findings, "path/lockfile", None);
+        push_rule(findings, config, "path/lockfile", None);
         return (Category::Dependencies, true);
     }
 
@@ -288,44 +307,51 @@ fn classify_path(path: &str, findings: &mut Vec<Finding>) -> (Category, bool) {
     }
 
     if is_ci_file(path) {
-        push_rule(findings, "path/ci", None);
+        push_rule(findings, config, "path/ci", None);
         return (Category::CiWorkflow, false);
     }
 
     if is_migration_file(path) {
-        push_rule(findings, "path/migration", None);
+        push_rule(findings, config, "path/migration", None);
         return (Category::SchemaMigrations, false);
     }
 
     if is_auth_path(path) {
-        push_rule(findings, "path/auth", None);
+        push_rule(findings, config, "path/auth", None);
         return (Category::AuthSecurity, false);
     }
 
     if is_dep_manifest(path) {
-        push_rule(findings, "path/manifest", None);
+        push_rule(findings, config, "path/manifest", None);
         return (Category::Dependencies, false);
     }
 
     if is_config_file(path) {
-        push_rule(findings, "path/config", None);
+        push_rule(findings, config, "path/config", None);
         return (Category::ConfigEnv, false);
     }
 
     if is_script_file(path) {
-        push_rule(findings, "path/script", None);
+        push_rule(findings, config, "path/script", None);
         return (Category::Logic, false);
     }
 
     (Category::Logic, false)
 }
 
-fn apply_status_rules(file: &FileDiff, category: Category, findings: &mut Vec<Finding>) {
+fn apply_status_rules(
+    file: &FileDiff,
+    category: Category,
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
     if file.status == FileStatus::Deleted {
         match category {
-            Category::AuthSecurity => push_rule(findings, "status/deleted-auth", None),
-            Category::SchemaMigrations => push_rule(findings, "status/deleted-migration", None),
-            Category::ConfigEnv => push_rule(findings, "status/deleted-config", None),
+            Category::AuthSecurity => push_rule(findings, config, "status/deleted-auth", None),
+            Category::SchemaMigrations => {
+                push_rule(findings, config, "status/deleted-migration", None)
+            }
+            Category::ConfigEnv => push_rule(findings, config, "status/deleted-config", None),
             _ => {}
         }
     }
@@ -335,6 +361,7 @@ fn apply_line_rules(
     file: &FileDiff,
     path_lower: &str,
     category: Category,
+    config: &Config,
     findings: &mut Vec<Finding>,
 ) {
     // Store `(original, lowercase)` for added lines so case-sensitive checks
@@ -359,7 +386,7 @@ fn apply_line_rules(
         .iter()
         .any(|(raw, lower)| looks_like_secret(raw, lower))
     {
-        push_rule(findings, "line/possible-secret", None);
+        push_rule(findings, config, "line/possible-secret", None);
     }
 
     // Explicit TLS/auth verification bypass flags.
@@ -375,7 +402,7 @@ fn apply_line_rules(
         .iter()
         .any(|(_, lower)| bypass_flags.iter().any(|pat| lower.contains(pat)))
     {
-        push_rule(findings, "line/security-bypass", None);
+        push_rule(findings, config, "line/security-bypass", None);
     }
 
     // Dynamic execution and `unsafe` blocks.
@@ -391,7 +418,7 @@ fn apply_line_rules(
         .iter()
         .any(|(_, lower)| exec_sinks.iter().any(|pat| lower.contains(pat)))
     {
-        push_rule(findings, "line/unsafe-exec", None);
+        push_rule(findings, config, "line/unsafe-exec", None);
     }
 
     // CI supply-chain rules.
@@ -400,14 +427,14 @@ fn apply_line_rules(
             .iter()
             .any(|(_, lower)| lower.contains("pull_request_target"))
         {
-            push_rule(findings, "line/ci-pr-target", None);
+            push_rule(findings, config, "line/ci-pr-target", None);
         }
 
         if added_lines
             .iter()
             .any(|(_, lower)| has_write_all_permissions(lower))
         {
-            push_rule(findings, "line/ci-write-all", None);
+            push_rule(findings, config, "line/ci-write-all", None);
         }
 
         if path_lower.starts_with(".github/workflows/")
@@ -415,7 +442,7 @@ fn apply_line_rules(
                 .iter()
                 .any(|(raw, _)| is_unpinned_github_action(raw))
         {
-            push_rule(findings, "line/ci-unpinned-action", None);
+            push_rule(findings, config, "line/ci-unpinned-action", None);
         }
     }
 
@@ -430,7 +457,7 @@ fn apply_line_rules(
                     || lower.contains("drop database"))
         });
         if has_destructive {
-            push_rule(findings, "line/sql-destructive", None);
+            push_rule(findings, config, "line/sql-destructive", None);
         }
 
         let has_ddl = added_lines.iter().any(|(_, lower)| {
@@ -444,7 +471,7 @@ fn apply_line_rules(
             .iter()
             .any(|(_, lower)| lower.contains("lock_timeout"));
         if has_ddl && !sets_lock_timeout {
-            push_rule(findings, "line/sql-no-lock-timeout", None);
+            push_rule(findings, config, "line/sql-no-lock-timeout", None);
         }
     }
 
@@ -453,7 +480,7 @@ fn apply_line_rules(
         .iter()
         .any(|(_, lower)| !is_comment(lower) && looks_like_sql_interp(lower))
     {
-        push_rule(findings, "line/sql-string-interp", None);
+        push_rule(findings, config, "line/sql-string-interp", None);
     }
 
     // Wildcard CORS origin.
@@ -461,7 +488,7 @@ fn apply_line_rules(
         .iter()
         .any(|(_, lower)| !is_comment(lower) && is_cors_wildcard(lower))
     {
-        push_rule(findings, "line/cors-wildcard", None);
+        push_rule(findings, config, "line/cors-wildcard", None);
     }
 
     // Single-line swallowed errors (`catch {}`, `except: pass`).
@@ -469,7 +496,7 @@ fn apply_line_rules(
         .iter()
         .any(|(_, lower)| !is_comment(lower) && is_error_swallow(lower))
     {
-        push_rule(findings, "line/error-swallow", None);
+        push_rule(findings, config, "line/error-swallow", None);
     }
 
     // Removed boolean guard without an equivalent added guard.
@@ -481,6 +508,7 @@ fn apply_line_rules(
     if removed_guards > added_guards {
         push_rule(
             findings,
+            config,
             "line/removed-guard",
             Some(format!(
                 "removed more guard checks than added ({removed_guards} removed vs {added_guards} added)"
@@ -489,15 +517,68 @@ fn apply_line_rules(
     }
 }
 
-/// Looks up rule ID/points/default summary from `RULES` so weights never drift.
-fn push_rule(findings: &mut Vec<Finding>, rule_id: &'static str, custom_reason: Option<String>) {
+/// Applies team-defined `[[rules]]` from `.diffrisk.toml`.
+fn apply_custom_rules(
+    file: &FileDiff,
+    path_lower: &str,
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) {
+    if config.rules.is_empty() {
+        return;
+    }
+
+    let added_lower: Vec<String> = file
+        .hunks
+        .iter()
+        .flat_map(|h| &h.lines)
+        .filter_map(|line| match line {
+            DiffLine::Added(text) => Some(text.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+
+    for rule in &config.rules {
+        if config.is_disabled(&rule.id) {
+            continue;
+        }
+        let path_hit = rule
+            .path_contains
+            .iter()
+            .any(|pat| path_lower.contains(&pat.to_ascii_lowercase()));
+        let line_hit = rule.line_contains.iter().any(|pat| {
+            let needle = pat.to_ascii_lowercase();
+            added_lower.iter().any(|line| line.contains(&needle))
+        });
+
+        if path_hit || line_hit {
+            findings.push(Finding {
+                rule_id: rule.id.clone(),
+                points: config.weight_for(&rule.id, rule.points),
+                reason: rule.summary.clone(),
+            });
+        }
+    }
+}
+
+/// Looks up rule ID/points/default summary from `RULES` so weights never drift,
+/// honoring `.diffrisk.toml` disables and weight overrides.
+fn push_rule(
+    findings: &mut Vec<Finding>,
+    config: &Config,
+    rule_id: &'static str,
+    custom_reason: Option<String>,
+) {
+    if config.is_disabled(rule_id) {
+        return;
+    }
     let info = RULES
         .iter()
         .find(|r| r.id == rule_id)
         .expect("rule_id must exist in RULES");
     findings.push(Finding {
-        rule_id: info.id,
-        points: info.points,
+        rule_id: info.id.to_string(),
+        points: config.weight_for(info.id, info.points),
         reason: custom_reason.unwrap_or_else(|| info.summary.to_string()),
     });
 }
@@ -923,5 +1004,56 @@ mod tests {
                 .iter()
                 .any(|f| f.rule_id == "line/error-swallow")
         );
+    }
+
+    #[test]
+    fn applies_config_ignore_disable_weights_and_custom_rules() {
+        let cfg = Config::parse_toml(
+            r#"
+ignore = ["migrations/"]
+disable = ["line/removed-guard"]
+
+[weights]
+"path/config" = 5
+
+[[rules]]
+id = "custom/legacy-auth"
+points = 25
+summary = "touches legacy_auth flag"
+path_contains = ["old_config.toml"]
+"#,
+        )
+        .expect("valid config");
+
+        let raw = include_str!("../tests/fixtures/sample.diff");
+        let files = parse_diff(raw);
+        let result = assess_diff_with_config(&files, &cfg);
+
+        // `migrations/0001_init.sql` is ignored.
+        assert_eq!(result.files.len(), 2);
+        assert!(
+            !result
+                .files
+                .iter()
+                .any(|f| f.path.starts_with("migrations/"))
+        );
+
+        // `old_config.toml` (45) sorts ahead of `src/auth.rs` (40):
+        // overridden `path/config` (5) + `status/deleted-config` (15) + custom (25) = 45.
+        let cfg_file = &result.files[0];
+        assert_eq!(cfg_file.path, "old_config.toml");
+        assert_eq!(cfg_file.score, 45);
+        assert!(
+            cfg_file
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "custom/legacy-auth")
+        );
+
+        // `src/auth.rs` keeps `path/auth` (40) and drops `line/removed-guard` (20).
+        let auth = &result.files[1];
+        assert_eq!(auth.path, "src/auth.rs");
+        assert_eq!(auth.score, 40);
+        assert_eq!(auth.level, RiskLevel::Medium);
     }
 }

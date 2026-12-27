@@ -16,9 +16,9 @@ Deterministic, zero-LLM, MIT-licensed single-binary Rust CLI for PR risk gating 
   - Single-source `RULES` catalog with **22 built-in rules** (7 path, 3 status, 12 line).
   - Risk tiers (`LOW`/`MED`/`HIGH`), 9 review chapters, sorted highest-risk first, 7 unit tests.
   - Preview subcommand: `diffrisk rules`.
-- [ ] **Step 3.5 (optional) — Custom config (`.diffrisk.toml`)**
-  - Disable noisy rules, override point weights, add custom path/line rules & ignored globs.
-  - Keeps core readable before shipping v0.1 (adds `serde` + `toml`).
+- [x] **Step 3.5 (optional) — Custom config (`.diffrisk.toml`)** (`src/config.rs`)
+  - Disable noisy rules, override point weights, add custom path/line rules & ignored patterns.
+  - Uses `serde` + `toml` with `deny_unknown_fields` typo protection; 2 config tests + 1 classifier integration test.
 - [ ] **Step 4 — Metrics & drift (`src/metrics.rs`)**
   - Blast radius (total files, additions/deletions, large-PR budget signals).
   - Assertion-to-code ratio delta (added prod lines vs added test assertions for TS/JS/Py/Go/Rust).
