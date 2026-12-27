@@ -2,6 +2,131 @@
 
 use crate::diff::{DiffLine, FileDiff, FileStatus};
 
+/// Metadata for a single built-in risk rule (single source of truth for IDs and weights).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleInfo {
+    pub id: &'static str,
+    pub points: u16,
+    pub summary: &'static str,
+}
+
+/// All 22 built-in v0.1 risk rules, grouped by check type.
+pub const RULES: &[RuleInfo] = &[
+    // Path rules (7)
+    RuleInfo {
+        id: "path/auth",
+        points: 40,
+        summary: "auth, crypto, or access-control path changed",
+    },
+    RuleInfo {
+        id: "path/migration",
+        points: 35,
+        summary: "database schema or migration changed",
+    },
+    RuleInfo {
+        id: "path/ci",
+        points: 35,
+        summary: "CI workflow or container definition changed",
+    },
+    RuleInfo {
+        id: "path/config",
+        points: 30,
+        summary: "runtime config, env, or infra file changed",
+    },
+    RuleInfo {
+        id: "path/manifest",
+        points: 20,
+        summary: "dependency manifest changed",
+    },
+    RuleInfo {
+        id: "path/lockfile",
+        points: 20,
+        summary: "dependency lockfile changed",
+    },
+    RuleInfo {
+        id: "path/script",
+        points: 20,
+        summary: "shell or automation script changed",
+    },
+    // Status rules (3)
+    RuleInfo {
+        id: "status/deleted-auth",
+        points: 25,
+        summary: "auth or security file was deleted",
+    },
+    RuleInfo {
+        id: "status/deleted-migration",
+        points: 25,
+        summary: "schema or migration file was deleted",
+    },
+    RuleInfo {
+        id: "status/deleted-config",
+        points: 15,
+        summary: "config or env file was deleted",
+    },
+    // Line rules (12)
+    RuleInfo {
+        id: "line/possible-secret",
+        points: 45,
+        summary: "added line matches a hardcoded secret or private-key pattern",
+    },
+    RuleInfo {
+        id: "line/security-bypass",
+        points: 40,
+        summary: "added flag disables TLS or auth verification",
+    },
+    RuleInfo {
+        id: "line/ci-pr-target",
+        points: 40,
+        summary: "CI uses `pull_request_target` trigger (secret-exposure risk)",
+    },
+    RuleInfo {
+        id: "line/ci-write-all",
+        points: 25,
+        summary: "CI grants `permissions: write-all`",
+    },
+    RuleInfo {
+        id: "line/ci-unpinned-action",
+        points: 20,
+        summary: "GitHub Action uses a mutable tag/branch instead of a 40-char commit SHA",
+    },
+    RuleInfo {
+        id: "line/sql-destructive",
+        points: 35,
+        summary: "SQL drops a table/column/schema/database or truncates data",
+    },
+    RuleInfo {
+        id: "line/sql-no-lock-timeout",
+        points: 30,
+        summary: "SQL DDL added without `lock_timeout` (lock-queue risk)",
+    },
+    RuleInfo {
+        id: "line/unsafe-exec",
+        points: 35,
+        summary: "added dynamic execution or `unsafe` block",
+    },
+    RuleInfo {
+        id: "line/sql-string-interp",
+        points: 30,
+        summary: "SQL statement appears to interpolate or concatenate strings",
+    },
+    RuleInfo {
+        id: "line/cors-wildcard",
+        points: 25,
+        summary: "CORS configuration allows wildcard origin `*`",
+    },
+    RuleInfo {
+        id: "line/error-swallow",
+        points: 15,
+        summary: "empty catch or silent `except: pass` swallows errors",
+    },
+    RuleInfo {
+        id: "line/removed-guard",
+        points: 20,
+        summary: "removed more guard checks than added",
+    },
+];
+
 /// Overall risk tier for a file or an entire diff.
 ///
 /// Deriving `PartialOrd` + `Ord` lets Rust compare variants in declaration order:
@@ -114,7 +239,7 @@ pub fn assess_diff(files: &[FileDiff]) -> DiffAssessment {
     }
 }
 
-/// Scores a single `FileDiff` using starter path and line-content rules.
+/// Scores a single `FileDiff` using the built-in path, status, and line rules.
 pub fn assess_file(file: &FileDiff) -> FileAssessment {
     let path_lower = file.path.to_ascii_lowercase();
     let mut findings: Vec<Finding> = Vec::new();
@@ -150,7 +275,7 @@ fn classify_path(path: &str, findings: &mut Vec<Finding>) -> (Category, bool) {
     }
 
     if is_lockfile(path) {
-        push_finding(findings, "path/lockfile", 20, "dependency lockfile changed");
+        push_rule(findings, "path/lockfile", None);
         return (Category::Dependencies, true);
     }
 
@@ -163,48 +288,33 @@ fn classify_path(path: &str, findings: &mut Vec<Finding>) -> (Category, bool) {
     }
 
     if is_ci_file(path) {
-        push_finding(
-            findings,
-            "path/ci",
-            35,
-            "CI workflow or container definition changed",
-        );
+        push_rule(findings, "path/ci", None);
         return (Category::CiWorkflow, false);
     }
 
     if is_migration_file(path) {
-        push_finding(
-            findings,
-            "path/migration",
-            35,
-            "database schema or migration changed",
-        );
+        push_rule(findings, "path/migration", None);
         return (Category::SchemaMigrations, false);
     }
 
     if is_auth_path(path) {
-        push_finding(
-            findings,
-            "path/auth",
-            40,
-            "auth, crypto, or access-control path changed",
-        );
+        push_rule(findings, "path/auth", None);
         return (Category::AuthSecurity, false);
     }
 
     if is_dep_manifest(path) {
-        push_finding(findings, "path/manifest", 20, "dependency manifest changed");
+        push_rule(findings, "path/manifest", None);
         return (Category::Dependencies, false);
     }
 
     if is_config_file(path) {
-        push_finding(
-            findings,
-            "path/config",
-            30,
-            "runtime config, env, or infra file changed",
-        );
+        push_rule(findings, "path/config", None);
         return (Category::ConfigEnv, false);
+    }
+
+    if is_script_file(path) {
+        push_rule(findings, "path/script", None);
+        return (Category::Logic, false);
     }
 
     (Category::Logic, false)
@@ -213,18 +323,9 @@ fn classify_path(path: &str, findings: &mut Vec<Finding>) -> (Category, bool) {
 fn apply_status_rules(file: &FileDiff, category: Category, findings: &mut Vec<Finding>) {
     if file.status == FileStatus::Deleted {
         match category {
-            Category::ConfigEnv => push_finding(
-                findings,
-                "status/deleted-config",
-                15,
-                "config or env file was deleted",
-            ),
-            Category::AuthSecurity => push_finding(
-                findings,
-                "status/deleted-auth",
-                25,
-                "auth or security file was deleted",
-            ),
+            Category::AuthSecurity => push_rule(findings, "status/deleted-auth", None),
+            Category::SchemaMigrations => push_rule(findings, "status/deleted-migration", None),
+            Category::ConfigEnv => push_rule(findings, "status/deleted-config", None),
             _ => {}
         }
     }
@@ -236,51 +337,32 @@ fn apply_line_rules(
     category: Category,
     findings: &mut Vec<Finding>,
 ) {
-    let mut added_lines = Vec::new();
-    let mut removed_lines = Vec::new();
+    // Store `(original, lowercase)` for added lines so case-sensitive checks
+    // like `AKIA` stay sharp without duplicating allocations elsewhere.
+    let mut added_lines: Vec<(&str, String)> = Vec::new();
+    let mut removed_lines: Vec<String> = Vec::new();
 
     for hunk in &file.hunks {
         for line in &hunk.lines {
             match line {
-                DiffLine::Added(text) => added_lines.push(text.to_ascii_lowercase()),
+                DiffLine::Added(text) => {
+                    added_lines.push((text.as_str(), text.to_ascii_lowercase()));
+                }
                 DiffLine::Removed(text) => removed_lines.push(text.to_ascii_lowercase()),
                 DiffLine::Context(_) => {}
             }
         }
     }
 
-    // Rule: potential hardcoded secret tokens added to the diff.
-    if added_lines.iter().any(|l| looks_like_secret(l)) {
-        push_finding(
-            findings,
-            "line/possible-secret",
-            45,
-            "added line matches a hardcoded secret or private-key pattern",
-        );
-    }
-
-    // Rule: unsafe/dynamic execution sinks.
-    let exec_sinks = [
-        "eval(",
-        "exec(",
-        "child_process",
-        "os.system(",
-        "shell=true",
-        "unsafe {",
-    ];
+    // Secrets & credential leaks.
     if added_lines
         .iter()
-        .any(|l| exec_sinks.iter().any(|pat| l.contains(pat)))
+        .any(|(raw, lower)| looks_like_secret(raw, lower))
     {
-        push_finding(
-            findings,
-            "line/unsafe-exec",
-            35,
-            "added dynamic execution or `unsafe` block",
-        );
+        push_rule(findings, "line/possible-secret", None);
     }
 
-    // Rule: explicit TLS/auth verification bypass flags.
+    // Explicit TLS/auth verification bypass flags.
     let bypass_flags = [
         "verify=false",
         "rejectunauthorized: false",
@@ -291,75 +373,132 @@ fn apply_line_rules(
     ];
     if added_lines
         .iter()
-        .any(|l| bypass_flags.iter().any(|pat| l.contains(pat)))
+        .any(|(_, lower)| bypass_flags.iter().any(|pat| lower.contains(pat)))
     {
-        push_finding(
-            findings,
-            "line/security-bypass",
-            40,
-            "added flag disables TLS or auth verification",
-        );
+        push_rule(findings, "line/security-bypass", None);
     }
 
-    // Rule: GitHub Actions `pull_request_target` risk.
-    if category == Category::CiWorkflow
-        && added_lines
+    // Dynamic execution and `unsafe` blocks.
+    let exec_sinks = [
+        "eval(",
+        "exec(",
+        "child_process",
+        "os.system(",
+        "shell=true",
+        "unsafe {",
+    ];
+    if added_lines
+        .iter()
+        .any(|(_, lower)| exec_sinks.iter().any(|pat| lower.contains(pat)))
+    {
+        push_rule(findings, "line/unsafe-exec", None);
+    }
+
+    // CI supply-chain rules.
+    if category == Category::CiWorkflow {
+        if added_lines
             .iter()
-            .any(|l| l.contains("pull_request_target"))
-    {
-        push_finding(
-            findings,
-            "line/ci-pr-target",
-            40,
-            "uses `pull_request_target` trigger (secret-exposure risk)",
-        );
-    }
+            .any(|(_, lower)| lower.contains("pull_request_target"))
+        {
+            push_rule(findings, "line/ci-pr-target", None);
+        }
 
-    // Rule: SQL DDL / destructive operations.
-    if path_lower.ends_with(".sql") || category == Category::SchemaMigrations {
-        let has_ddl = added_lines.iter().any(|l| {
-            l.contains("alter table")
-                || l.contains("drop table")
-                || l.contains("drop column")
-                || l.contains("truncate ")
-        });
-        let sets_lock_timeout = added_lines.iter().any(|l| l.contains("lock_timeout"));
+        if added_lines
+            .iter()
+            .any(|(_, lower)| has_write_all_permissions(lower))
+        {
+            push_rule(findings, "line/ci-write-all", None);
+        }
 
-        if has_ddl && !sets_lock_timeout {
-            push_finding(
-                findings,
-                "line/sql-no-lock-timeout",
-                30,
-                "SQL DDL added without `lock_timeout` (lock-queue risk)",
-            );
+        if path_lower.starts_with(".github/workflows/")
+            && added_lines
+                .iter()
+                .any(|(raw, _)| is_unpinned_github_action(raw))
+        {
+            push_rule(findings, "line/ci-unpinned-action", None);
         }
     }
 
-    // Rule: removed boolean guard without an equivalent added guard.
+    // SQL migration safety rules.
+    if path_lower.ends_with(".sql") || category == Category::SchemaMigrations {
+        let has_destructive = added_lines.iter().any(|(_, lower)| {
+            !is_comment(lower)
+                && (lower.contains("drop table")
+                    || lower.contains("drop column")
+                    || lower.contains("truncate table")
+                    || lower.contains("drop schema")
+                    || lower.contains("drop database"))
+        });
+        if has_destructive {
+            push_rule(findings, "line/sql-destructive", None);
+        }
+
+        let has_ddl = added_lines.iter().any(|(_, lower)| {
+            !is_comment(lower)
+                && (lower.contains("alter table")
+                    || lower.contains("drop table")
+                    || lower.contains("drop column")
+                    || lower.contains("truncate "))
+        });
+        let sets_lock_timeout = added_lines
+            .iter()
+            .any(|(_, lower)| lower.contains("lock_timeout"));
+        if has_ddl && !sets_lock_timeout {
+            push_rule(findings, "line/sql-no-lock-timeout", None);
+        }
+    }
+
+    // SQL injection heuristic (outside comments).
+    if added_lines
+        .iter()
+        .any(|(_, lower)| !is_comment(lower) && looks_like_sql_interp(lower))
+    {
+        push_rule(findings, "line/sql-string-interp", None);
+    }
+
+    // Wildcard CORS origin.
+    if added_lines
+        .iter()
+        .any(|(_, lower)| !is_comment(lower) && is_cors_wildcard(lower))
+    {
+        push_rule(findings, "line/cors-wildcard", None);
+    }
+
+    // Single-line swallowed errors (`catch {}`, `except: pass`).
+    if added_lines
+        .iter()
+        .any(|(_, lower)| !is_comment(lower) && is_error_swallow(lower))
+    {
+        push_rule(findings, "line/error-swallow", None);
+    }
+
+    // Removed boolean guard without an equivalent added guard.
     let removed_guards = removed_lines.iter().filter(|l| has_guard_token(l)).count();
-    let added_guards = added_lines.iter().filter(|l| has_guard_token(l)).count();
+    let added_guards = added_lines
+        .iter()
+        .filter(|(_, lower)| has_guard_token(lower))
+        .count();
     if removed_guards > added_guards {
-        push_finding(
+        push_rule(
             findings,
             "line/removed-guard",
-            20,
-            format!(
+            Some(format!(
                 "removed more guard checks than added ({removed_guards} removed vs {added_guards} added)"
-            ),
+            )),
         );
     }
 }
 
-fn push_finding(
-    findings: &mut Vec<Finding>,
-    rule_id: &'static str,
-    points: u16,
-    reason: impl Into<String>,
-) {
+/// Looks up rule ID/points/default summary from `RULES` so weights never drift.
+fn push_rule(findings: &mut Vec<Finding>, rule_id: &'static str, custom_reason: Option<String>) {
+    let info = RULES
+        .iter()
+        .find(|r| r.id == rule_id)
+        .expect("rule_id must exist in RULES");
     findings.push(Finding {
-        rule_id,
-        points,
-        reason: reason.into(),
+        rule_id: info.id,
+        points: info.points,
+        reason: custom_reason.unwrap_or_else(|| info.summary.to_string()),
     });
 }
 
@@ -372,6 +511,11 @@ fn has_segment(path: &str, keywords: &[&str]) -> bool {
 
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+fn is_comment(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed.starts_with("//") || trimmed.starts_with('#') || trimmed.starts_with("--")
 }
 
 fn is_generated(path: &str) -> bool {
@@ -474,13 +618,79 @@ fn is_config_file(path: &str) -> bool {
         || has_segment(path, &["config", "settings", "terraform", "k8s", "helm"])
 }
 
-fn looks_like_secret(line: &str) -> bool {
-    line.contains("begin private key")
-        || line.contains("aws_secret_access_key")
-        || line.contains("ghp_")
-        || line.contains("sk-proj-")
-        || line.contains("sk-ant-")
-        || line.contains("akia")
+fn is_script_file(path: &str) -> bool {
+    path.ends_with(".sh")
+        || path.ends_with(".bash")
+        || path.ends_with(".ps1")
+        || path.ends_with(".bat")
+}
+
+fn looks_like_secret(raw: &str, lower: &str) -> bool {
+    raw.contains("AKIA")
+        || lower.contains("begin private key")
+        || lower.contains("aws_secret_access_key")
+        || lower.contains("ghp_")
+        || lower.contains("github_pat_")
+        || lower.contains("sk-proj-")
+        || lower.contains("sk-ant-")
+}
+
+fn has_write_all_permissions(lower: &str) -> bool {
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("permissions:write-all")
+}
+
+fn is_unpinned_github_action(raw: &str) -> bool {
+    let trimmed = raw.trim().strip_prefix("- ").unwrap_or(raw.trim());
+    let Some(rest) = trimmed.strip_prefix("uses:") else {
+        return false;
+    };
+    let target = rest
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'');
+    if target.is_empty() || target.starts_with("./") || target.starts_with("docker://") {
+        return false;
+    }
+    let Some((_, git_ref)) = target.rsplit_once('@') else {
+        return true;
+    };
+    !(git_ref.len() == 40 && git_ref.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn looks_like_sql_interp(lower: &str) -> bool {
+    let has_sql = lower.contains("select ")
+        || lower.contains("insert into ")
+        || lower.contains("update ")
+        || lower.contains("delete from ");
+    let has_interp = lower.contains("f\"")
+        || lower.contains("f'")
+        || lower.contains("${")
+        || lower.contains("\" +")
+        || lower.contains("+ \"")
+        || lower.contains("' +")
+        || lower.contains("+ '")
+        || lower.contains(".format(");
+    has_sql && has_interp
+}
+
+fn is_cors_wildcard(lower: &str) -> bool {
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    (compact.contains("access-control-allow-origin") && compact.contains('*'))
+        || compact.contains("allow_origins=[\"*\"]")
+        || compact.contains("allow_origins=['*']")
+        || compact.contains("origin:\"*\"")
+        || compact.contains("origin:'*'")
+}
+
+fn is_error_swallow(lower: &str) -> bool {
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("catch{}")
+        || compact.contains("catch(){}")
+        || compact.ends_with("except:pass")
+        || compact.ends_with("exceptexception:pass")
 }
 
 fn has_guard_token(line: &str) -> bool {
@@ -495,6 +705,7 @@ fn has_guard_token(line: &str) -> bool {
 mod tests {
     use super::*;
     use crate::diff::parse_diff;
+    use std::collections::HashSet;
 
     fn make_single_file_diff(path: &str, added: &[&str], removed: &[&str]) -> FileDiff {
         let mut raw = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
@@ -510,6 +721,24 @@ mod tests {
             raw.push('\n');
         }
         parse_diff(&raw).into_iter().next().expect("one file")
+    }
+
+    fn make_deleted_file_diff(path: &str) -> FileDiff {
+        let raw = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x\n"
+        );
+        parse_diff(&raw).into_iter().next().expect("one file")
+    }
+
+    #[test]
+    fn rule_catalog_has_at_least_20_unique_rules() {
+        assert!(
+            RULES.len() >= 20,
+            "expected >=20 rules, got {}",
+            RULES.len()
+        );
+        let ids: HashSet<&str> = RULES.iter().map(|r| r.id).collect();
+        assert_eq!(ids.len(), RULES.len(), "duplicate rule id in RULES");
     }
 
     #[test]
@@ -558,7 +787,7 @@ mod tests {
     #[test]
     fn docs_tests_and_author_filename_avoid_false_auth_high() {
         let doc = make_single_file_diff("docs/auth.md", &["eval(foo)"], &[]);
-        let author = make_single_file_diff("src/author.rs", &["let name = \"ada\";"], &[]);
+        let author = make_single_file_diff("src/author.rs", &["let name = \"akia\";"], &[]);
         let test = make_single_file_diff("tests/auth_test.rs", &["let ok = true;"], &[]);
 
         for file in [doc, author, test] {
@@ -569,31 +798,66 @@ mod tests {
     }
 
     #[test]
-    fn detects_ci_secret_and_caps_score_at_100() {
+    fn detects_ci_supply_chain_and_secret_rules() {
         let file = make_single_file_diff(
             ".github/workflows/ci.yml",
-            &["on: pull_request_target", "TOKEN: ghp_exampletoken123456"],
+            &[
+                "on: pull_request_target",
+                "permissions: write-all",
+                "  - uses: actions/checkout@v4 # mutable tag",
+                "  - uses: actions/setup-node@b4ffde65f46336ab88eb53be808477a3936bae11 # v4",
+                "TOKEN: ghp_exampletoken123456",
+            ],
             &[],
         );
         let a = assess_file(&file);
         assert_eq!(a.category, Category::CiWorkflow);
         assert_eq!(a.level, RiskLevel::High);
         assert_eq!(a.score, 100);
-        assert!(a.findings.iter().any(|f| f.rule_id == "line/ci-pr-target"));
+        for id in [
+            "path/ci",
+            "line/ci-pr-target",
+            "line/ci-write-all",
+            "line/ci-unpinned-action",
+            "line/possible-secret",
+        ] {
+            assert!(
+                a.findings.iter().any(|f| f.rule_id == id),
+                "missing rule {id}"
+            );
+        }
+
+        // SHA-pinned action should NOT trigger `line/ci-unpinned-action`.
+        let pinned = make_single_file_diff(
+            ".github/workflows/release.yml",
+            &["  - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4"],
+            &[],
+        );
         assert!(
-            a.findings
+            !assess_file(&pinned)
+                .findings
                 .iter()
-                .any(|f| f.rule_id == "line/possible-secret")
+                .any(|f| f.rule_id == "line/ci-unpinned-action")
         );
     }
 
     #[test]
-    fn flags_sql_ddl_only_without_lock_timeout() {
-        let unsafe_sql = make_single_file_diff(
-            "migrations/002.sql",
-            &["ALTER TABLE users ADD COLUMN role TEXT;"],
-            &[],
+    fn detects_sql_destructive_lock_timeout_and_deleted_migration() {
+        let drop_sql = make_single_file_diff("migrations/002.sql", &["DROP TABLE sessions;"], &[]);
+        let a_drop = assess_file(&drop_sql);
+        assert!(
+            a_drop
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "line/sql-destructive")
         );
+        assert!(
+            a_drop
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "line/sql-no-lock-timeout")
+        );
+
         let safe_sql = make_single_file_diff(
             "migrations/003.sql",
             &[
@@ -602,21 +866,62 @@ mod tests {
             ],
             &[],
         );
-
-        let a_unsafe = assess_file(&unsafe_sql);
-        let a_safe = assess_file(&safe_sql);
-
         assert!(
-            a_unsafe
+            !assess_file(&safe_sql)
                 .findings
                 .iter()
                 .any(|f| f.rule_id == "line/sql-no-lock-timeout")
         );
+
+        let deleted_mig = make_deleted_file_diff("migrations/001.sql");
         assert!(
-            !a_safe
+            assess_file(&deleted_mig)
                 .findings
                 .iter()
-                .any(|f| f.rule_id == "line/sql-no-lock-timeout")
+                .any(|f| f.rule_id == "status/deleted-migration")
+        );
+    }
+
+    #[test]
+    fn detects_sqli_cors_error_swallow_and_scripts() {
+        let file = make_single_file_diff(
+            "scripts/deploy.sh",
+            &[
+                "query = f\"SELECT * FROM users WHERE id = {uid}\"",
+                "res.setHeader(\"Access-Control-Allow-Origin\", \"*\")",
+                "try { run(); } catch {}",
+            ],
+            &[],
+        );
+        let a = assess_file(&file);
+        for id in [
+            "path/script",
+            "line/sql-string-interp",
+            "line/cors-wildcard",
+            "line/error-swallow",
+        ] {
+            assert!(
+                a.findings.iter().any(|f| f.rule_id == id),
+                "missing rule {id}"
+            );
+        }
+
+        // Case-sensitive AKIA check + Python silent except.
+        let py = make_single_file_diff(
+            "src/client.py",
+            &["key = 'AKIAIOSFODNN7EXAMPLE'", "except Exception: pass"],
+            &[],
+        );
+        let a_py = assess_file(&py);
+        assert!(
+            a_py.findings
+                .iter()
+                .any(|f| f.rule_id == "line/possible-secret")
+        );
+        assert!(
+            a_py.findings
+                .iter()
+                .any(|f| f.rule_id == "line/error-swallow")
         );
     }
 }

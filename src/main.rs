@@ -1,10 +1,19 @@
 mod classify;
 mod diff;
 
-use classify::assess_diff;
+use classify::{RULES, assess_diff};
 use diff::{FileStatus, parse_diff};
 
 fn main() {
+    // Minimal subcommand preview before we add `clap` in Step 6.
+    if std::env::args().nth(1).as_deref() == Some("rules") {
+        println!("Built-in rules ({}):", RULES.len());
+        for rule in RULES {
+            println!("  {:>3}  {:<26} {}", rule.points, rule.id, rule.summary);
+        }
+        return;
+    }
+
     // Step 3 demo: parse our sample fixture, score each file, and explain why.
     // Later in Step 6, main.rs will read `git diff` or stdin with CLI flags.
     let sample = include_str!("../tests/fixtures/sample.diff");
