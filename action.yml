@@ -1,0 +1,179 @@
+name: diffrisk
+description: Deterministic, zero-LLM PR risk gate and chaptered git diff reviewer
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  base:
+    description: Base git ref for diff comparison (defaults to PR base SHA or HEAD~1)
+    required: false
+    default: ""
+  head:
+    description: Head git ref for diff comparison (defaults to PR head SHA or HEAD)
+    required: false
+    default: ""
+  format:
+    description: Output format (text, json, or md)
+    required: false
+    default: md
+  explain:
+    description: Show exact rule IDs and point breakdowns
+    required: false
+    default: "true"
+  max-risk:
+    description: Fail with exit code 1 if diff risk exceeds low, med, or high
+    required: false
+    default: ""
+  max-files:
+    description: Fail with exit code 1 if changed files exceed this count
+    required: false
+    default: ""
+  config:
+    description: Optional path to a .diffrisk.toml config file
+    required: false
+    default: ""
+  version:
+    description: Release tag to download (e.g. v0.1.0 or latest); falls back to cargo build when unavailable
+    required: false
+    default: latest
+
+outputs:
+  report-path:
+    description: Path to the generated diffrisk report file
+    value: ${{ steps.run.outputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install or build diffrisk
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64)   TARGET="x86_64-unknown-linux-gnu"; EXT="tar.gz"; BIN="diffrisk" ;;
+          Linux-ARM64) TARGET="aarch64-unknown-linux-gnu"; EXT="tar.gz"; BIN="diffrisk" ;;
+          macOS-ARM64) TARGET="aarch64-apple-darwin"; EXT="tar.gz"; BIN="diffrisk" ;;
+          macOS-X64)   TARGET="x86_64-apple-darwin"; EXT="tar.gz"; BIN="diffrisk" ;;
+          Windows-X64) TARGET="x86_64-pc-windows-msvc"; EXT="zip"; BIN="diffrisk.exe" ;;
+          *)
+            echo "::warning::No prebuilt target for ${RUNNER_OS}-${RUNNER_ARCH}; falling back to source build."
+            TARGET=""
+            EXT=""
+            BIN="diffrisk"
+            ;;
+        esac
+
+        BIN_DIR="${RUNNER_TEMP}/diffrisk-bin"
+        mkdir -p "${BIN_DIR}"
+        REPO="ItsAtharva9928/diffrisk"
+        INSTALLED="false"
+
+        if [ -n "${TARGET}" ] && [ "${INPUT_VERSION}" != "source" ]; then
+          TAG="${INPUT_VERSION}"
+          if [ "${TAG}" = "latest" ]; then
+            TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | jq -r '.tag_name // empty' 2>/dev/null || true)"
+          fi
+
+          if [ -n "${TAG}" ]; then
+            ARCHIVE="diffrisk-${TAG}-${TARGET}.${EXT}"
+            BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+            TMP_DIR="$(mktemp -d)"
+            if curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"; then
+              if curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"; then
+                EXPECTED="$(grep " ${ARCHIVE}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}' || true)"
+                if [ -n "${EXPECTED}" ]; then
+                  if command -v sha256sum >/dev/null 2>&1; then
+                    ACTUAL="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
+                  else
+                    ACTUAL="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{print $1}')"
+                  fi
+                  if [ "${ACTUAL}" != "${EXPECTED}" ]; then
+                    echo "::error::Checksum mismatch for ${ARCHIVE}"
+                    exit 1
+                  fi
+                fi
+              fi
+
+              if [ "${EXT}" = "tar.gz" ]; then
+                tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${BIN_DIR}" "${BIN}"
+              else
+                unzip -oq "${TMP_DIR}/${ARCHIVE}" "${BIN}" -d "${BIN_DIR}"
+              fi
+              chmod +x "${BIN_DIR}/${BIN}" || true
+              INSTALLED="true"
+            fi
+            rm -rf "${TMP_DIR}"
+          fi
+        fi
+
+        if [ "${INSTALLED}" != "true" ]; then
+          echo "::warning::Release binary unavailable; building diffrisk from source."
+          if [ -f "${ACTION_PATH}/Cargo.toml" ]; then
+            cargo build --release --locked --manifest-path "${ACTION_PATH}/Cargo.toml"
+            cp "${ACTION_PATH}/target/release/${BIN}" "${BIN_DIR}/${BIN}"
+          else
+            cargo install --path . --locked --root "${RUNNER_TEMP}/diffrisk-install"
+            cp "${RUNNER_TEMP}/diffrisk-install/bin/${BIN}" "${BIN_DIR}/${BIN}"
+          fi
+        fi
+
+        echo "bin=${BIN_DIR}/${BIN}" >> "$GITHUB_OUTPUT"
+
+    - name: Run diffrisk
+      id: run
+      shell: bash
+      env:
+        DIFFRISK_BIN: ${{ steps.install.outputs.bin }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_EXPLAIN: ${{ inputs.explain }}
+        INPUT_MAX_RISK: ${{ inputs.max-risk }}
+        INPUT_MAX_FILES: ${{ inputs.max-files }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+
+        if [ -n "${INPUT_BASE}" ] && [ -n "${INPUT_HEAD}" ]; then
+          RANGE="${INPUT_BASE}...${INPUT_HEAD}"
+        elif [ -n "${PR_BASE}" ] && [ -n "${PR_HEAD}" ]; then
+          RANGE="${PR_BASE}...${PR_HEAD}"
+        else
+          RANGE="HEAD~1...HEAD"
+        fi
+
+        ARGS=(--format "${INPUT_FORMAT}")
+        if [ "${INPUT_EXPLAIN}" = "true" ]; then
+          ARGS+=(--explain)
+        fi
+        if [ -n "${INPUT_MAX_RISK}" ]; then
+          ARGS+=(--max-risk "${INPUT_MAX_RISK}")
+        fi
+        if [ -n "${INPUT_MAX_FILES}" ]; then
+          ARGS+=(--max-files "${INPUT_MAX_FILES}")
+        fi
+        if [ -n "${INPUT_CONFIG}" ]; then
+          ARGS+=(--config "${INPUT_CONFIG}")
+        fi
+        ARGS+=("${RANGE}")
+
+        REPORT_PATH="${RUNNER_TEMP}/diffrisk-report.${INPUT_FORMAT}"
+        set +e
+        "${DIFFRISK_BIN}" "${ARGS[@]}" > "${REPORT_PATH}"
+        STATUS=$?
+        set -e
+
+        cat "${REPORT_PATH}"
+        if [ "${INPUT_FORMAT}" = "md" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "${REPORT_PATH}" >> "${GITHUB_STEP_SUMMARY}"
+        fi
+        echo "report-path=${REPORT_PATH}" >> "$GITHUB_OUTPUT"
+        exit "${STATUS}"

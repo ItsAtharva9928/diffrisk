@@ -23,19 +23,19 @@ Deterministic, zero-LLM, MIT-licensed single-binary Rust CLI for PR risk gating 
   - Blast radius (file mix, additions/deletions, churn, budget helper).
   - Assertion-to-code ratio delta (added prod lines vs added/removed test assertions for TS/JS/Py/Go/Rust).
   - Post-approval drift helper filtering `<approved-sha>..HEAD` to MED/HIGH files; 4 unit tests.
-- [ ] **Step 5 — Output renderers (`src/render.rs`)**
+- [x] **Step 5 — Output renderers (`src/render.rs`)** (commit TBD)
   - Chaptered terminal output (HIGH/MED/LOW, collapsible LOW/generated summary, pager-safe).
   - `--format json` (CI labelers / policies) and `--format md` (PR sticky comment).
   - `--explain` toggle showing exact `rule_id` and point breakdown.
-- [ ] **Step 6 — Real CLI & Git integration (`src/main.rs`)**
+- [x] **Step 6 — Real CLI & Git integration (`src/main.rs`)** (commit TBD)
   - `clap` subcommands: `diffrisk [rev-range]`, `diffrisk rules`, `diffrisk drift <sha>..HEAD`.
   - Stdin / `core.pager` mode (`git -c core.pager=diffrisk diff`).
   - Budget gates: `--max-risk <low|med|high>`, `--max-files <n>`, exit code `1` on fail.
-- [ ] **Step 7 — Dogfood, polish & launch**
-  - Calibrate false positives against 10–20 real OSS PR diffs saved as fixtures.
-  - GitHub Actions CI (`cargo test`, `clippy`, `fmt`), cross-platform release binaries, 15-line composite GH Action.
-  - Crisp `README.md` (real outputs, 10s demo GIF, "why not CodeRabbit / sem / omnidiff?" table).
-  - `CONTRIBUTING.md` with 1-file-per-rule/adapter guide + 5 labeled `good first issue`s.
+- [x] **Step 7 — CI, Action & launch docs** (commit TBD)
+  - GitHub Actions CI (`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`), cross-platform release workflow, composite GH Action (`action.yml`).
+  - Crisp `README.md` (install, CLI contract, `.diffrisk.toml`, comparison table, non-goals).
+  - `CONTRIBUTING.md` with 1-file-per-rule/adapter guide + 5 `good first issue` ideas.
+  - Remaining follow-up: continue calibrating false positives against 10–20 real OSS PR diffs saved as fixtures.
 
 ## v0.1 Stretch (Cut if Schedule Slips)
 

@@ -1,0 +1,28 @@
+diff --git a/src/service.rs b/src/service.rs
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/src/service.rs
+@@ -0,0 +1,22 @@
++pub struct ServiceConfig {
++    pub host: String,
++    pub port: u16,
++    pub timeout_ms: u64,
++    pub retries: u8,
++}
++
++pub fn normalize_host(raw: &str) -> String {
++    raw.trim().to_ascii_lowercase()
++}
++
++pub fn default_port(use_tls: bool) -> u16 {
++    match use_tls {
++        true => 443,
++        false => 8080,
++    }
++}
++
++pub fn compute_backoff(attempt: u8) -> u64 {
++    let base = 50u64;
++    base.saturating_mul(1u64 << attempt.min(5))
++}
