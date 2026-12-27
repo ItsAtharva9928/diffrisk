@@ -1,10 +1,12 @@
 mod classify;
 mod config;
 mod diff;
+mod metrics;
 
 use classify::{RULES, assess_diff_with_config};
 use config::Config;
 use diff::{FileStatus, parse_diff};
+use metrics::compute_metrics;
 
 fn main() {
     let config = match Config::load_default() {
@@ -55,13 +57,33 @@ fn main() {
     let sample = include_str!("../tests/fixtures/sample.diff");
     let files = parse_diff(sample);
     let assessment = assess_diff_with_config(&files, &config);
+    let metrics = compute_metrics(&assessment, &files);
+    let blast = &metrics.blast_radius;
 
     println!(
-        "RISK: {} (score {}/100) | {} file(s)",
+        "RISK: {} (score {}/100) | {} file(s), +{}/-{} (churn {})",
         assessment.level.label(),
         assessment.score,
-        assessment.files.len()
+        blast.files_changed,
+        blast.additions,
+        blast.deletions,
+        blast.churn
     );
+    match metrics.assertions.ratio {
+        Some(r) => println!(
+            "ASSERTIONS: +{} / -{} vs {} prod line(s) (ratio {:.2}{})",
+            metrics.assertions.test_assertions_added,
+            metrics.assertions.test_assertions_removed,
+            metrics.assertions.prod_lines_added,
+            r,
+            if metrics.assertions.needs_attention {
+                ", needs review"
+            } else {
+                ""
+            }
+        ),
+        None => println!("ASSERTIONS: no production lines added"),
+    }
 
     for file in assessment.files {
         let tag = match file.status {

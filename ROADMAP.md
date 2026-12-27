@@ -19,10 +19,10 @@ Deterministic, zero-LLM, MIT-licensed single-binary Rust CLI for PR risk gating 
 - [x] **Step 3.5 (optional) — Custom config (`.diffrisk.toml`)** (`src/config.rs`)
   - Disable noisy rules, override point weights, add custom path/line rules & ignored patterns.
   - Uses `serde` + `toml` with `deny_unknown_fields` typo protection; 2 config tests + 1 classifier integration test.
-- [ ] **Step 4 — Metrics & drift (`src/metrics.rs`)**
-  - Blast radius (total files, additions/deletions, large-PR budget signals).
-  - Assertion-to-code ratio delta (added prod lines vs added test assertions for TS/JS/Py/Go/Rust).
-  - Post-approval drift detector comparing `<approved-sha>..HEAD` for risky overlap.
+- [x] **Step 4 — Metrics & drift (`src/metrics.rs`)**
+  - Blast radius (file mix, additions/deletions, churn, budget helper).
+  - Assertion-to-code ratio delta (added prod lines vs added/removed test assertions for TS/JS/Py/Go/Rust).
+  - Post-approval drift helper filtering `<approved-sha>..HEAD` to MED/HIGH files; 4 unit tests.
 - [ ] **Step 5 — Output renderers (`src/render.rs`)**
   - Chaptered terminal output (HIGH/MED/LOW, collapsible LOW/generated summary, pager-safe).
   - `--format json` (CI labelers / policies) and `--format md` (PR sticky comment).
