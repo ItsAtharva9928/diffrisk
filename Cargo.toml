@@ -1,0 +1,9 @@
+[package]
+name = "diffrisk"
+version = "0.1.0"
+edition = "2024"
+description = "Deterministic, zero-LLM PR risk gate and chaptered git diff reviewer"
+license = "MIT"
+repository = "https://github.com/ItsAtharva9928/diffrisk"
+
+[dependencies]
