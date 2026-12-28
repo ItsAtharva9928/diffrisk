@@ -42,6 +42,19 @@ Keep contributions small and self-contained — one rule, fixture, language dete
 
 Every rule and matcher must be **deterministic**: identical diff input must always produce identical findings and scores.
 
+## Commit Messages & PR Titles
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) (`<type>: <short imperative summary>`):
+
+- `feat:` — new user-facing capability or rule
+- `fix:` — bug fix or false-positive fix
+- `docs:` — README, roadmap, comments, or guides
+- `test:` — tests or fixtures only
+- `refactor:` — internal cleanup with no behavior change
+- `ci:` / `chore:` — workflows, release, or tooling
+
+Keep the first line concise and lowercase (e.g. `feat: add IAM wildcard risk rule`). PR titles should follow the same format since PRs are squash-merged or read directly in the changelog.
+
 ## PR Checklist
 
 - [ ] Focused scope (one rule, fix, fixture, or adapter per PR).
