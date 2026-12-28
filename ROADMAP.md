@@ -36,7 +36,7 @@ Deterministic, zero-LLM, MIT-licensed single-binary Rust CLI for PR risk gating 
   - Crisp `README.md` (install, CLI contract, `.diffrisk.toml`, comparison table, non-goals).
   - `CONTRIBUTING.md` with 1-file-per-rule/adapter guide + 5 `good first issue` ideas.
   - Remaining follow-up: continue calibrating false positives against 10–20 real OSS PR diffs saved as fixtures.
-- [ ] **Release `v0.1.0`** (in progress)
+- [x] **Release `v0.1.0`** (`1668d16`, tag `v0.1.0`)
 
 ## v0.1 Stretch (Cut if Schedule Slips)
 
