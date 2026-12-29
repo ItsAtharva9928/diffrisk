@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/ItsAtharva9928/diffrisk/security/advisories/new
+    about: Please use Private Vulnerability Reporting for risk-gate bypasses or security issues.

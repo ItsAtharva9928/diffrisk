@@ -174,3 +174,5 @@ Use `diffrisk` alongside diff viewers (`delta`, `difftastic`, `omnidiff`) or sem
 - [`ROADMAP.md`](ROADMAP.md) — completed v0.1 milestones and v0.2 plans
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — 1-file-per-rule/adapter guide, checks, and `good first issue` ideas
 - [`AGENTS.md`](AGENTS.md) — repository rules and teach-as-you-build notes
+- [`SECURITY.md`](SECURITY.md) — private vulnerability reporting and supported versions
+- [`CHANGELOG.md`](CHANGELOG.md) — release notes by version
