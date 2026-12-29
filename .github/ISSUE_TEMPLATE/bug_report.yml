@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a bug, crash, or incorrect exit code / output
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What went wrong?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Exact command (or action.yml snippet), anonymized diff, and .diffrisk.toml if used.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual output
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: diffrisk version & OS
+      placeholder: v0.1.1, Linux x86_64
+    validations:
+      required: false

@@ -1,0 +1,35 @@
+name: Rule request or false positive
+description: Propose a deterministic rule or report a noisy/missed match
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Request type
+      options:
+        - False positive on an existing rule
+        - False negative (missed risk)
+        - New deterministic rule
+    validations:
+      required: true
+  - type: input
+    id: rule_id
+    attributes:
+      label: Rule ID (if existing)
+      placeholder: line/unsafe-exec
+    validations:
+      required: false
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Example diff snippet (anonymized)
+      description: Include both positive and negative cases if possible.
+      render: diff
+    validations:
+      required: true
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Expected behavior & suggested weight/rationale
+    validations:
+      required: true

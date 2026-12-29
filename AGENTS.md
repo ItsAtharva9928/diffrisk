@@ -20,7 +20,8 @@ A **deterministic, zero-LLM, MIT-licensed single-binary Rust CLI** that triages 
 - Works as a `git` subcommand (`git diffrisk`), a pager (`git -c core.pager=diffrisk diff`), and a CI check (`--format json|md`).
 
 ### Explicit Non-Goals (Keep Scope Sharp)
-- No full side-by-side TUI diff viewer (don't compete with `delta`/`difftastic`/`omnidiff`).
+- No full side-by-side TUI diff viewer, viewed-state tracking, or inline commenting client (integrate with `tuicr`, `lumen`, `octorus`, `octo.nvim`, `delta`, or `difftastic` instead).
+- No forking upstream review TUIs as Plan A (only reconsider if external integration and upstream hooks hit a hard wall).
 - No built-in LLM calls or API keys anywhere in core.
 - No hosted dashboard or PR commenting daemon.
 
