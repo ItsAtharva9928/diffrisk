@@ -5,8 +5,12 @@ use std::collections::HashSet;
 use crate::classify::{Category, DiffAssessment, RiskLevel};
 use crate::diff::{DiffLine, FileDiff};
 
-/// Minimum added non-test/non-doc lines before missing assertions trigger a warning.
+/// Minimum added non-test/non-doc lines before assertion-ratio warnings fire.
 pub const UNTESTED_LINE_THRESHOLD: usize = 20;
+
+/// Minimum `test_assertions_added / prod_lines_added` ratio once
+/// `prod_lines_added >= UNTESTED_LINE_THRESHOLD` (1 assertion per 20 prod lines).
+pub const MIN_ASSERTION_RATIO: f64 = 0.05;
 
 /// Aggregate size and file-mix stats for a diff.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,8 +133,8 @@ pub fn compute_metrics(assessment: &DiffAssessment, files: &[FileDiff]) -> DiffM
 
     let net_assertions_dropped =
         prod_lines_added > 0 && test_assertions_removed > test_assertions_added;
-    let untested_large_change =
-        prod_lines_added >= UNTESTED_LINE_THRESHOLD && test_assertions_added == 0;
+    let low_assertion_ratio = prod_lines_added >= UNTESTED_LINE_THRESHOLD
+        && ratio.is_some_and(|r| r < MIN_ASSERTION_RATIO);
 
     DiffMetrics {
         blast_radius: blast,
@@ -139,7 +143,7 @@ pub fn compute_metrics(assessment: &DiffAssessment, files: &[FileDiff]) -> DiffM
             test_assertions_added,
             test_assertions_removed,
             ratio,
-            needs_attention: net_assertions_dropped || untested_large_change,
+            needs_attention: net_assertions_dropped || low_assertion_ratio,
         },
     }
 }
@@ -273,6 +277,37 @@ diff --git a/tests/all_test.rs b/tests/all_test.rs
         let doc_metrics = compute_metrics(&assess_diff(&doc_files), &doc_files);
         assert_eq!(doc_metrics.assertions.ratio, None);
         assert!(!doc_metrics.assertions.needs_attention);
+    }
+
+    #[test]
+    fn flags_very_low_assertion_ratio_but_allows_healthy_ratio() {
+        let mut low_ratio = String::from(
+            "diff --git a/src/service.rs b/src/service.rs\n--- a/src/service.rs\n+++ b/src/service.rs\n@@ -0,0 +1,100 @@\n",
+        );
+        for i in 0..100 {
+            low_ratio.push_str(&format!("+let line_{i} = {i};\n"));
+        }
+        low_ratio.push_str(
+            "diff --git a/tests/service_test.rs b/tests/service_test.rs\n--- a/tests/service_test.rs\n+++ b/tests/service_test.rs\n@@ -0,0 +1,1 @@\n+assert_eq!(1, 1);\n",
+        );
+        let low_files = parse_diff(&low_ratio);
+        let low_metrics = compute_metrics(&assess_diff(&low_files), &low_files);
+        assert_eq!(low_metrics.assertions.ratio, Some(0.01));
+        assert!(low_metrics.assertions.needs_attention);
+
+        let mut ok_ratio = String::from(
+            "diff --git a/src/service.rs b/src/service.rs\n--- a/src/service.rs\n+++ b/src/service.rs\n@@ -0,0 +1,20 @@\n",
+        );
+        for i in 0..20 {
+            ok_ratio.push_str(&format!("+let line_{i} = {i};\n"));
+        }
+        ok_ratio.push_str(
+            "diff --git a/tests/service_test.rs b/tests/service_test.rs\n--- a/tests/service_test.rs\n+++ b/tests/service_test.rs\n@@ -0,0 +1,1 @@\n+assert_eq!(1, 1);\n",
+        );
+        let ok_files = parse_diff(&ok_ratio);
+        let ok_metrics = compute_metrics(&assess_diff(&ok_files), &ok_files);
+        assert_eq!(ok_metrics.assertions.ratio, Some(0.05));
+        assert!(!ok_metrics.assertions.needs_attention);
     }
 
     #[test]
