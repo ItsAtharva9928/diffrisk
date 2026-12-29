@@ -148,10 +148,13 @@ runs:
         set -euo pipefail
 
         if [ -n "${INPUT_BASE}" ] && [ -n "${INPUT_HEAD}" ]; then
+          BASE_REF="${INPUT_BASE}"
           RANGE="${INPUT_BASE}...${INPUT_HEAD}"
         elif [ -n "${PR_BASE}" ] && [ -n "${PR_HEAD}" ]; then
+          BASE_REF="${PR_BASE}"
           RANGE="${PR_BASE}...${PR_HEAD}"
         else
+          BASE_REF="HEAD~1"
           RANGE="HEAD~1...HEAD"
         fi
 
@@ -165,8 +168,22 @@ runs:
         if [ -n "${INPUT_MAX_FILES}" ]; then
           ARGS+=(--max-files "${INPUT_MAX_FILES}")
         fi
-        if [ -n "${INPUT_CONFIG}" ]; then
-          ARGS+=(--config "${INPUT_CONFIG}")
+
+        # Load config from BASE_REF so a PR cannot weaken its own risk gate.
+        # Write an empty file when missing on BASE_REF so LoadDefault never reads
+        # a newly added .diffrisk.toml from the PR head checkout.
+        CFG_PATH="${INPUT_CONFIG:-.diffrisk.toml}"
+        CFG_PATH="${CFG_PATH#./}"
+        if [[ "${CFG_PATH}" == /* ]]; then
+          ARGS+=(--config "${CFG_PATH}")
+        else
+          CFG_TMP="${RUNNER_TEMP}/diffrisk-base-config.toml"
+          if git cat-file -e "${BASE_REF}:${CFG_PATH}" 2>/dev/null; then
+            git show "${BASE_REF}:${CFG_PATH}" > "${CFG_TMP}"
+          else
+            : > "${CFG_TMP}"
+          fi
+          ARGS+=(--config "${CFG_TMP}")
         fi
         ARGS+=("${RANGE}")
 

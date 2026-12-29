@@ -24,7 +24,7 @@ cargo run -- rules --format json
 | File | Responsibility |
 | --- | --- |
 | `src/diff.rs` | Unified git diff parser (`FileDiff`, `Hunk`, `DiffLine`) |
-| `src/classify.rs` | Single-source `RULES` catalog (22 built-in rules), risk tiers, chapters, scoring |
+| `src/classify.rs` | Single-source `RULES` catalog (24 built-in rules), risk tiers, chapters, scoring |
 | `src/config.rs` | `.diffrisk.toml` loader and validation (`ignore`, `disable`, `[weights]`, `[[rules]]`) |
 | `src/metrics.rs` | Blast radius, assertion-to-code ratio delta, post-approval drift |
 | `src/render.rs` | `text`, `json`, and `md` renderers |

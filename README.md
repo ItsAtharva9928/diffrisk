@@ -86,7 +86,7 @@ Exit code `0` on pass; `1` on budget failure, risky drift, or invalid input/conf
 
 ### How Scoring Works
 
-- **22 built-in rules** (7 path, 3 status, 12 line) grouped across **9 review chapters** (`auth / security`, `schema / migrations`, `ci / workflows`, `dependencies`, `config / env`, `logic`, `tests`, `generated`, `docs`).
+- **24 built-in rules** (8 path, 3 status, 13 line) grouped across **9 review chapters** (`auth / security`, `schema / migrations`, `ci / workflows`, `dependencies`, `config / env`, `logic`, `tests`, `generated`, `docs`).
 - **Tiers:** `LOW` (`0–24`), `MED` (`25–59`), `HIGH` (`60–100`).
 - **Diff score = highest file score:** 50 doc edits never disguise a single `HIGH`-risk auth change.
 - **Metrics:** file/line blast radius, churn, and assertion-to-code ratio delta (TS/JS, Python, Go, Rust).
@@ -123,6 +123,8 @@ The action downloads the matching release binary when available (verifying `SHA2
 ## Configuration (`.diffrisk.toml`)
 
 Optional. Loaded automatically from `./.diffrisk.toml` or via `--config <path>`. Unknown fields are rejected (`deny_unknown_fields`) to catch typos early.
+
+In CI (`action.yml`), in-repo config is loaded from the **base ref** (or defaults if missing on base) so a PR cannot modify `.diffrisk.toml` to bypass its own gate. Changes to `.diffrisk.toml` (or the active `--config` path) are also always scored with protected rule `path/diffrisk-config` (`HIGH`, `60`) and cannot be hidden by `ignore`, `disable`, or `[weights]`.
 
 ```toml
 # Skip paths completely (supports trailing "/", leading "*.", or substring)

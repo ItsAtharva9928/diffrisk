@@ -86,7 +86,7 @@ fn budget_flags_fail_with_exit_code_1() {
 fn rules_subcommand_outputs_text_and_json() {
     let text = diffrisk().arg("rules").output().expect("run rules");
     assert!(text.status.success());
-    assert!(String::from_utf8_lossy(&text.stdout).contains("Built-in rules (22):"));
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Built-in rules (24):"));
 
     let json = diffrisk()
         .args(["rules", "--format", "json"])
@@ -94,7 +94,7 @@ fn rules_subcommand_outputs_text_and_json() {
         .expect("run rules --format json");
     assert!(json.status.success());
     let val: serde_json::Value = serde_json::from_slice(&json.stdout).expect("valid rules json");
-    assert_eq!(val["rules"].as_array().unwrap().len(), 22);
+    assert_eq!(val["rules"].as_array().unwrap().len(), 24);
 }
 
 #[test]

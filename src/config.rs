@@ -24,6 +24,9 @@ pub struct Config {
     pub weights: BTreeMap<String, u16>,
     /// Team-specific custom rules.
     pub rules: Vec<CustomRule>,
+    /// Normalized path of the active config file (never parsed from TOML).
+    #[serde(skip)]
+    pub source_path: Option<String>,
 }
 
 /// One user-defined rule in `[[rules]]` inside `.diffrisk.toml`.
@@ -57,7 +60,12 @@ impl Config {
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
-        Self::parse_toml(&content).map_err(|err| format!("invalid {}: {err}", path.display()))
+        let mut config = Self::parse_toml(&content)
+            .map_err(|err| format!("invalid {}: {err}", path.display()))?;
+        let normalized = path.to_string_lossy().replace('\\', "/");
+        let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
+        config.source_path = Some(normalized.to_ascii_lowercase());
+        Ok(config)
     }
 
     /// Parses TOML text and validates custom rules.
@@ -104,6 +112,15 @@ impl Config {
                 path_lower == pat || path_lower.contains(&pat)
             }
         })
+    }
+
+    /// Returns `true` if `path_lower` is `.diffrisk.toml` (at any directory depth)
+    /// or matches the active `--config` file path.
+    /// Protected config files cannot be hidden by `ignore`.
+    pub fn is_protected_config(&self, path_lower: &str) -> bool {
+        path_lower == DEFAULT_CONFIG_PATH
+            || path_lower.ends_with(&format!("/{DEFAULT_CONFIG_PATH}"))
+            || self.source_path.as_deref() == Some(path_lower)
     }
 
     /// Returns `true` if `rule_id` is listed under `disable`.
