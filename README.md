@@ -7,6 +7,27 @@ Deterministic, zero-LLM PR risk gate and chaptered git diff reviewer.
 
 `diffrisk` reads a unified git diff and gives you the same answer on every run: which files carry real risk (auth, migrations, CI supply chain, secret patterns, weakened guards), grouped into review chapters instead of a flat wall of hunks, with optional CI blast-radius budgets.
 
+## Example
+
+```console
+$ diffrisk --file tests/fixtures/sample.diff --explain --max-risk med
+RISK: HIGH (score 60/100) | 3 file(s), +4/-3 (churn 7)
+ASSERTIONS: +0 / -0 vs 4 prod line(s) (ratio 0.00)
+BUDGET: FAIL (risk HIGH exceeds max-risk MED)
+
+  [HIGH]  60  [MOD] src/auth.rs (auth / security, +1/-1)
+         +40  auth, crypto, or access-control path changed (path/auth)
+         +20  removed more guard checks than added (1 removed vs 0 added) (line/removed-guard)
+
+  [MED ]  45  [DEL] old_config.toml (config / env, +0/-2)
+         +30  runtime config, env, or infra file changed (path/config)
+         +15  config or env file was deleted (status/deleted-config)
+
+  [MED ]  35  [ADD] migrations/0001_init.sql (schema / migrations, +3/-0)
+         +35  database schema or migration changed (path/migration)
+# exit code 1
+```
+
 ## Install
 
 Requires no runtime, API keys, or LLM provider.
