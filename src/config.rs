@@ -62,10 +62,13 @@ impl Config {
             .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
         let mut config = Self::parse_toml(&content)
             .map_err(|err| format!("invalid {}: {err}", path.display()))?;
-        let normalized = path.to_string_lossy().replace('\\', "/");
-        let normalized = normalized.strip_prefix("./").unwrap_or(&normalized);
-        config.source_path = Some(normalized.to_ascii_lowercase());
+        config.set_source_path(&path.to_string_lossy());
         Ok(config)
+    }
+
+    /// Sets `source_path` to the normalized form of `raw`.
+    pub fn set_source_path(&mut self, raw: &str) {
+        self.source_path = Some(normalize_source_path(raw));
     }
 
     /// Parses TOML text and validates custom rules.
@@ -134,6 +137,43 @@ impl Config {
     }
 }
 
+/// Normalizes a config path: converts `\` to `/`, collapses `.`/`..` segments,
+/// strips the current working directory prefix when inside cwd, and lowercases.
+pub fn normalize_source_path(raw: &str) -> String {
+    let slashed = raw.replace('\\', "/");
+    let is_abs = slashed.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in slashed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if !matches!(parts.last(), Some(&"..")) && (is_abs || !parts.is_empty()) {
+                    parts.pop();
+                } else if !is_abs {
+                    parts.push("..");
+                }
+            }
+            _ => parts.push(seg),
+        }
+    }
+    let mut normalized = if is_abs {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    };
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd_str = cwd.to_string_lossy().replace('\\', "/");
+        let cwd_prefix = format!("{}/", cwd_str.trim_end_matches('/'));
+        if normalized
+            .get(..cwd_prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(&cwd_prefix))
+        {
+            normalized = normalized[cwd_prefix.len()..].to_string();
+        }
+    }
+    normalized.to_ascii_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +220,29 @@ points = 10
 summary = "no matchers"
 "#;
         assert!(Config::parse_toml(missing_matchers).is_err());
+    }
+
+    #[test]
+    fn normalizes_source_path_variants() {
+        assert_eq!(
+            normalize_source_path("././.diffrisk.toml"),
+            ".diffrisk.toml"
+        );
+        assert_eq!(
+            normalize_source_path("a/../configs/Policy.toml"),
+            "configs/policy.toml"
+        );
+        assert_eq!(
+            normalize_source_path(r"configs\.diffrisk.toml"),
+            "configs/.diffrisk.toml"
+        );
+        assert_eq!(normalize_source_path("../escape.toml"), "../escape.toml");
+
+        let cwd = std::env::current_dir().expect("cwd");
+        let abs_inside = cwd.join("configs").join("policy.toml");
+        assert_eq!(
+            normalize_source_path(&abs_inside.to_string_lossy()),
+            "configs/policy.toml"
+        );
     }
 }

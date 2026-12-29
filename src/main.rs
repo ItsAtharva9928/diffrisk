@@ -108,10 +108,16 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<bool, String> {
-    let config = match cli.config.as_deref() {
+    let mut config = match cli.config.as_deref() {
         Some(path) => Config::load_from_path(path)?,
         None => Config::load_default()?,
     };
+    if let Ok(protected) = std::env::var("DIFFRISK_PROTECTED_CONFIG") {
+        let trimmed = protected.trim();
+        if !trimmed.is_empty() {
+            config.set_source_path(trimmed);
+        }
+    }
 
     match cli.command {
         Some(Commands::Rules { format }) => {

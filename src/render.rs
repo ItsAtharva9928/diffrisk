@@ -5,7 +5,9 @@ use std::fmt::Write as _;
 use clap::ValueEnum;
 use serde::Serialize;
 
-use crate::classify::{Category, DiffAssessment, FileAssessment, RULES, RiskLevel};
+use crate::classify::{
+    Category, DiffAssessment, FileAssessment, RULES, RiskLevel, is_lockfile, is_protected_rule,
+};
 use crate::config::Config;
 use crate::diff::FileStatus;
 use crate::metrics::{DiffMetrics, DriftReport};
@@ -388,12 +390,17 @@ fn render_drift_json(report: &DriftReport) -> String {
 fn render_rules_text(config: &Config) -> String {
     let mut out = format!("Built-in rules ({}):", RULES.len());
     for rule in RULES {
-        let status = if config.is_disabled(rule.id) {
+        let protected = is_protected_rule(rule.id);
+        let status = if !protected && config.is_disabled(rule.id) {
             " [disabled]"
         } else {
             ""
         };
-        let points = config.weight_for(rule.id, rule.points);
+        let points = if protected {
+            rule.points
+        } else {
+            config.weight_for(rule.id, rule.points)
+        };
         let _ = write!(
             out,
             "\n  {:>3}  {:<26} {}{}",
@@ -424,13 +431,20 @@ fn render_rules_text(config: &Config) -> String {
 fn render_rules_json(config: &Config) -> String {
     let mut rules: Vec<RuleJson<'_>> = RULES
         .iter()
-        .map(|rule| RuleJson {
-            id: rule.id,
-            points: config.weight_for(rule.id, rule.points),
-            default_points: rule.points,
-            summary: rule.summary,
-            disabled: config.is_disabled(rule.id),
-            custom: false,
+        .map(|rule| {
+            let protected = is_protected_rule(rule.id);
+            RuleJson {
+                id: rule.id,
+                points: if protected {
+                    rule.points
+                } else {
+                    config.weight_for(rule.id, rule.points)
+                },
+                default_points: rule.points,
+                summary: rule.summary,
+                disabled: !protected && config.is_disabled(rule.id),
+                custom: false,
+            }
         })
         .collect();
     for rule in &config.rules {
@@ -454,30 +468,42 @@ const MAX_LISTED_DEP_FILES: usize = 8;
 /// Surfaces manifest and lockfile changes explicitly instead of hiding them
 /// inside `LOW/other` collapsed counts.
 fn dependencies_summary(collapsed: &[&FileAssessment]) -> Option<String> {
-    let deps: Vec<&&FileAssessment> = collapsed
+    let deps: Vec<&FileAssessment> = collapsed
         .iter()
+        .copied()
         .filter(|f| f.category == Category::Dependencies)
         .collect();
     if deps.is_empty() {
         return None;
     }
 
-    let mut items: Vec<String> = deps
-        .iter()
-        .take(MAX_LISTED_DEP_FILES)
+    let (large_locks, other_deps): (Vec<&FileAssessment>, Vec<&FileAssessment>) =
+        deps.iter().copied().partition(|file| {
+            is_lockfile(&file.path.to_ascii_lowercase())
+                && file.additions + file.deletions >= LARGE_LOCKFILE_CHURN
+        });
+
+    let large_count = large_locks.len();
+    let other_budget = MAX_LISTED_DEP_FILES.saturating_sub(large_count);
+    let shown_count = large_count + other_deps.len().min(other_budget);
+
+    let mut items: Vec<String> = large_locks
+        .into_iter()
         .map(|file| {
-            let is_large_lock = file.findings.iter().any(|f| f.rule_id == "path/lockfile")
-                && file.additions + file.deletions >= LARGE_LOCKFILE_CHURN;
-            let tag = if is_large_lock {
-                " [large lockfile]"
-            } else {
-                ""
-            };
-            format!("{}{tag} +{}/-{}", file.path, file.additions, file.deletions)
+            format!(
+                "{} [large lockfile] +{}/-{}",
+                file.path, file.additions, file.deletions
+            )
         })
+        .chain(
+            other_deps
+                .into_iter()
+                .take(other_budget)
+                .map(|file| format!("{} +{}/-{}", file.path, file.additions, file.deletions)),
+        )
         .collect();
-    if deps.len() > MAX_LISTED_DEP_FILES {
-        items.push(format!("+{} more", deps.len() - MAX_LISTED_DEP_FILES));
+    if deps.len() > shown_count {
+        items.push(format!("+{} more", deps.len() - shown_count));
     }
 
     Some(format!(
@@ -796,5 +822,62 @@ diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
             assert!(out.contains("pnpm-lock.yaml [large lockfile] +500/-0"));
             assert!(out.contains("LOW/other: 1 file(s) collapsed (1 low)"));
         }
+    }
+
+    #[test]
+    fn large_lockfile_stays_visible_when_rule_disabled_and_over_cap() {
+        let mut raw = String::new();
+        for i in 0..9 {
+            raw.push_str(&format!(
+                "diff --git a/pkg-{i}/package.json b/pkg-{i}/package.json\n--- a/pkg-{i}/package.json\n+++ b/pkg-{i}/package.json\n@@ -1 +1 @@\n-\"a\":\"1\"\n+\"a\":\"2\"\n"
+            ));
+        }
+        raw.push_str(
+            "diff --git a/Cargo.lock b/Cargo.lock\n--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -0,0 +1,500 @@\n",
+        );
+        for i in 0..500 {
+            raw.push_str(&format!("+pkg-{i}\n"));
+        }
+
+        let cfg = Config::parse_toml(r#"disable = ["path/lockfile"]"#).expect("valid config");
+        let files = parse_diff(&raw);
+        let assessment = crate::classify::assess_diff_with_config(&files, &cfg);
+        let metrics = compute_metrics(&assessment, &files);
+        let out = render_report(&assessment, &metrics, OutputFormat::Text, false, &[]);
+        assert!(out.contains("DEPENDENCIES: 10 file(s)"));
+        assert!(out.contains("Cargo.lock [large lockfile] +500/-0"));
+        assert!(out.contains("+2 more"));
+    }
+
+    #[test]
+    fn render_rules_shows_protected_rule_active_at_default_weight() {
+        let cfg = Config::parse_toml(
+            r#"
+disable = ["path/diffrisk-config"]
+
+[weights]
+"path/diffrisk-config" = 0
+"#,
+        )
+        .expect("valid config");
+
+        let text = render_rules(&cfg, RulesFormat::Text);
+        let protected_line = text
+            .lines()
+            .find(|l| l.contains("path/diffrisk-config"))
+            .expect("protected rule present");
+        assert!(protected_line.trim_start().starts_with("60 "));
+        assert!(!protected_line.contains("[disabled]"));
+
+        let json: serde_json::Value =
+            serde_json::from_str(&render_rules(&cfg, RulesFormat::Json)).expect("valid JSON");
+        let entry = json["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "path/diffrisk-config")
+            .expect("protected rule in JSON");
+        assert_eq!(entry["points"], 60);
+        assert_eq!(entry["disabled"], false);
     }
 }

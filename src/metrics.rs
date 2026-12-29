@@ -39,8 +39,9 @@ pub struct AssertionStats {
     pub test_assertions_removed: usize,
     /// `test_assertions_added / prod_lines_added`, or `None` if no prod lines were added.
     pub ratio: Option<f64>,
-    /// True when production code grew meaningfully with zero new assertions,
-    /// or when net assertions dropped while prod code was added.
+    /// True when production code grew by at least `UNTESTED_LINE_THRESHOLD` lines
+    /// with assertion ratio below `MIN_ASSERTION_RATIO`, or when net assertions
+    /// dropped while prod code was added.
     pub needs_attention: bool,
 }
 
