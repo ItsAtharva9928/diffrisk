@@ -139,6 +139,10 @@ fn render_report_text(
         }
     }
 
+    if let Some(deps) = dependencies_summary(&collapsed) {
+        let _ = writeln!(out, "\n  {deps}");
+    }
+
     if let Some(summary) = collapsed_summary(&collapsed) {
         let _ = writeln!(out, "\n  {summary}");
     }
@@ -246,6 +250,10 @@ fn render_report_markdown(
             }
         }
         let _ = writeln!(out, "\n</details>");
+    }
+
+    if let Some(deps) = dependencies_summary(&collapsed) {
+        let _ = writeln!(out, "\n{deps}");
     }
 
     if let Some(summary) = collapsed_summary(&collapsed) {
@@ -439,9 +447,53 @@ fn render_rules_json(config: &Config) -> String {
         .expect("rules JSON serialization cannot fail")
 }
 
-/// Builds a single compact summary line for `LOW` / `Docs` / `Generated` files.
+/// Churn threshold at which a collapsed lockfile gets an explicit callout.
+const LARGE_LOCKFILE_CHURN: usize = 500;
+const MAX_LISTED_DEP_FILES: usize = 8;
+
+/// Surfaces manifest and lockfile changes explicitly instead of hiding them
+/// inside `LOW/other` collapsed counts.
+fn dependencies_summary(collapsed: &[&FileAssessment]) -> Option<String> {
+    let deps: Vec<&&FileAssessment> = collapsed
+        .iter()
+        .filter(|f| f.category == Category::Dependencies)
+        .collect();
+    if deps.is_empty() {
+        return None;
+    }
+
+    let mut items: Vec<String> = deps
+        .iter()
+        .take(MAX_LISTED_DEP_FILES)
+        .map(|file| {
+            let is_large_lock = file.findings.iter().any(|f| f.rule_id == "path/lockfile")
+                && file.additions + file.deletions >= LARGE_LOCKFILE_CHURN;
+            let tag = if is_large_lock {
+                " [large lockfile]"
+            } else {
+                ""
+            };
+            format!("{}{tag} +{}/-{}", file.path, file.additions, file.deletions)
+        })
+        .collect();
+    if deps.len() > MAX_LISTED_DEP_FILES {
+        items.push(format!("+{} more", deps.len() - MAX_LISTED_DEP_FILES));
+    }
+
+    Some(format!(
+        "DEPENDENCIES: {} file(s) ({})",
+        deps.len(),
+        items.join(", ")
+    ))
+}
+
+/// Builds a single compact summary line for non-dependency `LOW` / `Docs` / `Generated` files.
 fn collapsed_summary(collapsed: &[&FileAssessment]) -> Option<String> {
-    if collapsed.is_empty() {
+    let remaining: Vec<&&FileAssessment> = collapsed
+        .iter()
+        .filter(|f| f.category != Category::Dependencies)
+        .collect();
+    if remaining.is_empty() {
         return None;
     }
 
@@ -451,7 +503,7 @@ fn collapsed_summary(collapsed: &[&FileAssessment]) -> Option<String> {
     let mut additions = 0usize;
     let mut deletions = 0usize;
 
-    for file in collapsed {
+    for file in &remaining {
         additions += file.additions;
         deletions += file.deletions;
         match file.category {
@@ -474,7 +526,7 @@ fn collapsed_summary(collapsed: &[&FileAssessment]) -> Option<String> {
 
     Some(format!(
         "LOW/other: {} file(s) collapsed ({}) — +{}/-{}",
-        collapsed.len(),
+        remaining.len(),
         parts.join(", "),
         additions,
         deletions
@@ -706,5 +758,43 @@ diff --git a/dist/bundle.min.js b/dist/bundle.min.js
             "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -0,0 +1 @@\n+hi\n",
         )));
         assert!(render_drift(&clean, OutputFormat::Text).contains("DRIFT: CLEAN"));
+    }
+
+    #[test]
+    fn surfaces_manifest_and_large_lockfile_instead_of_collapsing() {
+        let mut raw = String::from(
+            "\
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -1 +1 @@
+-\"a\": \"1\"
++\"a\": \"2\"
+diff --git a/src/util.rs b/src/util.rs
+--- a/src/util.rs
++++ b/src/util.rs
+@@ -0,0 +1 @@
++pub fn ok() {}
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -0,0 +1,500 @@
+",
+        );
+        for i in 0..500 {
+            raw.push_str(&format!("+pkg-{i}: 1.0.0\n"));
+        }
+
+        let files = parse_diff(&raw);
+        let assessment = assess_diff(&files);
+        let metrics = compute_metrics(&assessment, &files);
+
+        for fmt in [OutputFormat::Text, OutputFormat::Markdown] {
+            let out = render_report(&assessment, &metrics, fmt, false, &[]);
+            assert!(out.contains("DEPENDENCIES: 2 file(s)"));
+            assert!(out.contains("package.json +1/-1"));
+            assert!(out.contains("pnpm-lock.yaml [large lockfile] +500/-0"));
+            assert!(out.contains("LOW/other: 1 file(s) collapsed (1 low)"));
+        }
     }
 }
