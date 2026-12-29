@@ -1,6 +1,6 @@
 # diffrisk Roadmap
 
-Deterministic, zero-LLM, MIT-licensed single-binary Rust CLI for PR risk gating and chaptered git diff review.
+Small, deterministic, zero-LLM, MIT-licensed Rust risk-engine layer for PR risk gating and chaptered git diff review — built so CI, coding agents, TUIs (`tuicr`, `lumen`, `octorus`), and editor plugins (`octo.nvim`) can plug us in instead of rebuilding risk rules.
 
 ## v0.1 — 14-Day Core (Shippable Single Binary)
 
@@ -38,14 +38,26 @@ Deterministic, zero-LLM, MIT-licensed single-binary Rust CLI for PR risk gating 
   - Remaining follow-up: continue calibrating false positives against 10–20 real OSS PR diffs saved as fixtures.
 - [x] **Release `v0.1.0`** (`1668d16`, tag `v0.1.0`)
 
-## v0.1 Stretch (Cut if Schedule Slips)
+## v0.1.x — Calibrate & Stabilize the Contract
 
-- [ ] `tree-sitter` touched-symbol summary (`fn` / `struct` / `class` headers per file).
-- [ ] `diffrisk export-lessons --pr <n> --out REVIEW_RULES.md` (via `gh` CLI JSON).
+- [ ] Calibrate false positives against 10–20 real OSS PR diffs saved in `tests/fixtures/`.
+- [ ] Document and version the `--format json` output schema so external tools can rely on it safely.
+- [ ] Keep core binary small and dependency-light (new heavy integrations stay behind opt-in features or separate adapters).
+- [ ] Add real output snippet + short terminal GIF (`vhs` or `asciinema`) to `README.md`.
+- [ ] Publish to `crates.io` (`cargo install diffrisk`) + `cargo-binstall` metadata.
+- [ ] Stretch: `diffrisk export-lessons --pr <n> --out REVIEW_RULES.md` (via `gh` CLI JSON).
+- [ ] Stretch: `tree-sitter` touched-symbol summary (`fn` / `struct` / `class` headers) behind an opt-in Cargo feature.
 
-## v0.2 — Contributor Surface & Ecosystem
+## v0.2 — Embeddable Engine & Integrations (No Forks)
 
-- Framework/stack risk-rule YAML/TOML packs (Next.js, Rails, Django, Terraform, K8s, Prisma/Drizzle).
+- [ ] Expose a minimal library API (`src/lib.rs`) for `diff`, `classify`, `config`, and `metrics` so TUIs and editor plugins can embed `diffrisk` directly.
+- [ ] Ship an opt-in `tuicr` adapter (separate crate/feature or `tuicr review` CLI shell-out) that injects `HIGH`/`MED` risk findings into active `tuicr` sessions via `tuicr`'s locked session store — keeping core deps untouched.
+- [ ] Add integration recipes for `tuicr`, `delta`, `gh-dash`, and `octo.nvim` consumers (CLI JSON + hook scripts).
+- [ ] Open upstream hook/risk-sort discussions with active TUI maintainers where external integration shows real demand, instead of maintaining forks.
+
+## v0.3 — Contributor Surface & Ecosystem Packs
+
+- Framework/stack risk-rule TOML/YAML packs (Next.js, Rails, Django, Terraform, K8s, Prisma/Drizzle).
 - Language assertion-detector packs (Java, Ruby, PHP, C#, Elixir).
 - Forge adapters (GitLab, Gitea, Forgejo) for PR labeling & `export-lessons`.
 - Agent session-log parsers (Claude Code / Codex / Cursor) to attach intent & unverified paths.
@@ -53,6 +65,7 @@ Deterministic, zero-LLM, MIT-licensed single-binary Rust CLI for PR risk gating 
 
 ## Explicit Non-Goals
 
-- Full side-by-side TUI diff viewer (don't compete with `delta`, `difftastic`, or `omnidiff`).
+- Full side-by-side TUI diff viewer, viewed-state tracking, or inline commenting client (integrate with `tuicr`, `lumen`, `octorus`, `octo.nvim`, `delta`, or `difftastic` instead).
+- Forking upstream review TUIs as Plan A (only reconsider if external integration and upstream hooks hit a hard wall).
 - Built-in LLM calls, prompts, or API keys in core.
 - Hosted dashboard or PR commenting daemon.
