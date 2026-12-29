@@ -11,9 +11,14 @@ pub struct RuleInfo {
     pub summary: &'static str,
 }
 
-/// All 22 built-in v0.1 risk rules, grouped by check type.
+/// All 24 built-in risk rules, grouped by check type.
 pub const RULES: &[RuleInfo] = &[
-    // Path rules (7)
+    // Path rules (8)
+    RuleInfo {
+        id: "path/diffrisk-config",
+        points: 60,
+        summary: "diffrisk risk-gate config changed (protected, cannot be suppressed)",
+    },
     RuleInfo {
         id: "path/auth",
         points: 40,
@@ -65,7 +70,7 @@ pub const RULES: &[RuleInfo] = &[
         points: 15,
         summary: "config or env file was deleted",
     },
-    // Line rules (12)
+    // Line rules (13)
     RuleInfo {
         id: "line/possible-secret",
         points: 45,
@@ -102,6 +107,11 @@ pub const RULES: &[RuleInfo] = &[
         summary: "SQL DDL added without `lock_timeout` (lock-queue risk)",
     },
     RuleInfo {
+        id: "line/sql-rls-privilege",
+        points: 35,
+        summary: "SQL changes row-level security policies, SECURITY DEFINER, or grants",
+    },
+    RuleInfo {
         id: "line/unsafe-exec",
         points: 35,
         summary: "added dynamic execution or `unsafe` block",
@@ -118,7 +128,7 @@ pub const RULES: &[RuleInfo] = &[
     },
     RuleInfo {
         id: "line/error-swallow",
-        points: 15,
+        points: 25,
         summary: "empty catch or silent `except: pass` swallows errors",
     },
     RuleInfo {
@@ -228,7 +238,9 @@ pub fn assess_diff(files: &[FileDiff]) -> DiffAssessment {
 pub fn assess_diff_with_config(files: &[FileDiff], config: &Config) -> DiffAssessment {
     let mut assessed: Vec<FileAssessment> = files
         .iter()
-        .filter(|file| !config.is_ignored(&file.path.to_ascii_lowercase()))
+        .filter(|file| {
+            is_protected_file(file, config) || !config.is_ignored(&file.path.to_ascii_lowercase())
+        })
         .map(|file| assess_file_with_config(file, config))
         .collect();
     assessed.sort_by(|a, b| {
@@ -259,9 +271,11 @@ pub fn assess_file(file: &FileDiff) -> FileAssessment {
 /// Scores a single `FileDiff` using built-in rules plus `config` overrides and custom rules.
 pub fn assess_file_with_config(file: &FileDiff, config: &Config) -> FileAssessment {
     let path_lower = file.path.to_ascii_lowercase();
+    let is_protected = is_protected_file(file, config);
     let mut findings: Vec<Finding> = Vec::new();
 
-    let (category, skip_code_rules) = classify_path(&path_lower, config, &mut findings);
+    let (category, skip_code_rules) =
+        classify_path(&path_lower, is_protected, config, &mut findings);
 
     if !skip_code_rules {
         apply_status_rules(file, category, config, &mut findings);
@@ -286,9 +300,32 @@ pub fn assess_file_with_config(file: &FileDiff, config: &Config) -> FileAssessme
     }
 }
 
+/// Returns `true` if `rule_id` is protected and cannot be disabled or re-weighted.
+pub fn is_protected_rule(rule_id: &str) -> bool {
+    rule_id == "path/diffrisk-config"
+}
+
+fn is_protected_file(file: &FileDiff, config: &Config) -> bool {
+    config.is_protected_config(&file.path.to_ascii_lowercase())
+        || file
+            .old_path
+            .as_deref()
+            .is_some_and(|old| config.is_protected_config(&old.to_ascii_lowercase()))
+}
+
 /// Assigns a review category from the path and emits path-level risk findings.
 /// Returns `(category, skip_code_rules)`.
-fn classify_path(path: &str, config: &Config, findings: &mut Vec<Finding>) -> (Category, bool) {
+fn classify_path(
+    path: &str,
+    is_protected: bool,
+    config: &Config,
+    findings: &mut Vec<Finding>,
+) -> (Category, bool) {
+    if is_protected {
+        push_protected_rule(findings, "path/diffrisk-config");
+        return (Category::ConfigEnv, false);
+    }
+
     if is_generated(path) {
         return (Category::Generated, true);
     }
@@ -405,18 +442,10 @@ fn apply_line_rules(
         push_rule(findings, config, "line/security-bypass", None);
     }
 
-    // Dynamic execution and `unsafe` blocks.
-    let exec_sinks = [
-        "eval(",
-        "exec(",
-        "child_process",
-        "os.system(",
-        "shell=true",
-        "unsafe {",
-    ];
+    // Dynamic execution and `unsafe` blocks (outside comments and DB handle `.exec()`).
     if added_lines
         .iter()
-        .any(|(_, lower)| exec_sinks.iter().any(|pat| lower.contains(pat)))
+        .any(|(_, lower)| !is_comment(lower) && has_unsafe_exec(lower))
     {
         push_rule(findings, config, "line/unsafe-exec", None);
     }
@@ -449,29 +478,63 @@ fn apply_line_rules(
     // SQL migration safety rules.
     if path_lower.ends_with(".sql") || category == Category::SchemaMigrations {
         let has_destructive = added_lines.iter().any(|(_, lower)| {
-            !is_comment(lower)
-                && (lower.contains("drop table")
-                    || lower.contains("drop column")
-                    || lower.contains("truncate table")
-                    || lower.contains("drop schema")
-                    || lower.contains("drop database"))
+            if is_comment(lower) {
+                return false;
+            }
+            let norm = collapse_ws(&strip_sql_block_comments(lower));
+            !norm.is_empty()
+                && !is_comment(&norm)
+                && (norm.contains("drop table")
+                    || norm.contains("drop column")
+                    || norm.contains("truncate table")
+                    || norm.contains("drop schema")
+                    || norm.contains("drop database"))
         });
         if has_destructive {
             push_rule(findings, config, "line/sql-destructive", None);
         }
 
         let has_ddl = added_lines.iter().any(|(_, lower)| {
-            !is_comment(lower)
-                && (lower.contains("alter table")
-                    || lower.contains("drop table")
-                    || lower.contains("drop column")
-                    || lower.contains("truncate "))
+            if is_comment(lower) {
+                return false;
+            }
+            let norm = collapse_ws(&strip_sql_block_comments(lower));
+            !norm.is_empty()
+                && !is_comment(&norm)
+                && (norm.contains("alter table")
+                    || norm.contains("drop table")
+                    || norm.contains("drop column")
+                    || norm.contains("truncate "))
         });
         let sets_lock_timeout = added_lines
             .iter()
             .any(|(_, lower)| lower.contains("lock_timeout"));
         if has_ddl && !sets_lock_timeout {
             push_rule(findings, config, "line/sql-no-lock-timeout", None);
+        }
+
+        let has_rls_privilege = added_lines.iter().any(|(_, lower)| {
+            if is_comment(lower) {
+                return false;
+            }
+            let norm = collapse_ws(&strip_sql_block_comments(lower));
+            !norm.is_empty()
+                && !is_comment(&norm)
+                && (norm.contains("security definer")
+                    || norm.contains("disable row level security")
+                    || norm.contains("no force row level security")
+                    || norm.contains("drop policy")
+                    || norm.contains("create policy")
+                    || norm.contains("alter policy")
+                    || norm.contains("bypassrls")
+                    || norm.contains("superuser")
+                    || norm.contains("grant all")
+                    || norm.contains("grant execute")
+                    || (norm.contains("grant ")
+                        && (norm.contains("to anon") || norm.contains("to public"))))
+        });
+        if has_rls_privilege {
+            push_rule(findings, config, "line/sql-rls-privilege", None);
         }
     }
 
@@ -561,6 +624,20 @@ fn apply_custom_rules(
     }
 }
 
+/// Pushes a protected rule unconditionally so config `disable` or `[weights]`
+/// cannot silence or downgrade edits to the risk-gate config itself.
+fn push_protected_rule(findings: &mut Vec<Finding>, rule_id: &'static str) {
+    let info = RULES
+        .iter()
+        .find(|r| r.id == rule_id)
+        .expect("rule_id must exist in RULES");
+    findings.push(Finding {
+        rule_id: info.id.to_string(),
+        points: info.points,
+        reason: info.summary.to_string(),
+    });
+}
+
 /// Looks up rule ID/points/default summary from `RULES` so weights never drift,
 /// honoring `.diffrisk.toml` disables and weight overrides.
 fn push_rule(
@@ -609,7 +686,7 @@ fn is_generated(path: &str) -> bool {
         || path.ends_with(".snap")
 }
 
-fn is_lockfile(path: &str) -> bool {
+pub(crate) fn is_lockfile(path: &str) -> bool {
     matches!(
         file_name(path),
         "cargo.lock"
@@ -766,12 +843,189 @@ fn is_cors_wildcard(lower: &str) -> bool {
         || compact.contains("origin:'*'")
 }
 
+fn collapse_ws(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn strip_sql_block_comments(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        let Some(end) = after_open.find("*/") else {
+            return out;
+        };
+        out.push(' ');
+        rest = &after_open[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_comments_and_strings(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    let mut quote: Option<char> = None;
+
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                let _ = chars.next();
+            } else if c == q {
+                quote = None;
+                out.push(' ');
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' | '`' => quote = Some(c),
+            '/' if chars.peek() == Some(&'/') => break,
+            '#' => break,
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn is_ident_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn has_word_boundary_before(before: &str) -> bool {
+    before.chars().next_back().is_none_or(|c| !is_ident_char(c))
+}
+
+fn has_call(line: &str, name: &str, mut allow: impl FnMut(&str) -> bool) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = line[offset..].find(name) {
+        let start = offset + rel;
+        let after = start + name.len();
+        let before = &line[..start];
+        offset = after;
+        if !has_word_boundary_before(before) {
+            continue;
+        }
+        if !line[after..].trim_start().starts_with('(') {
+            continue;
+        }
+        if !allow(before) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_keyword_before(line: &str, kw: &str, next: impl Fn(&str) -> bool) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = line[offset..].find(kw) {
+        let start = offset + rel;
+        let after = start + kw.len();
+        offset = after;
+        if has_word_boundary_before(&line[..start]) && next(&line[after..]) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_unsafe_exec(lower: &str) -> bool {
+    if lower.contains("child_process")
+        || has_call(lower, "eval", |_| false)
+        || has_call(lower, "os.system", |_| false)
+        || has_keyword_before(lower, "unsafe", |rest| rest.trim_start().starts_with('{'))
+        || has_keyword_before(lower, "new", |rest| {
+            let trimmed = rest.trim_start();
+            trimmed.len() < rest.len()
+                && trimmed
+                    .strip_prefix("function")
+                    .is_some_and(|after| after.trim_start().starts_with('('))
+        })
+        || has_keyword_before(lower, "shell", |rest| {
+            rest.trim_start()
+                .strip_prefix('=')
+                .and_then(|after| after.trim_start().strip_prefix("true"))
+                .is_some_and(|tail| tail.chars().next().is_none_or(|c| !is_ident_char(c)))
+        })
+    {
+        return true;
+    }
+
+    const DB_HANDLES: &[&str] = &[
+        "db",
+        "database",
+        "sqlite",
+        "sqlite3",
+        "conn",
+        "connection",
+        "pool",
+        "tx",
+        "trx",
+        "cursor",
+        "stmt",
+        "prisma",
+        "knex",
+        "sql",
+    ];
+    has_call(lower, "exec", |before| {
+        let Some(without_dot) = before.strip_suffix('.') else {
+            return false;
+        };
+        let ident = without_dot
+            .rsplit(|c: char| !is_ident_char(c))
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('_');
+        DB_HANDLES.contains(&ident)
+            || ["_db", "_conn", "_pool", "_sqlite"]
+                .iter()
+                .any(|suffix| ident.ends_with(suffix))
+    })
+}
+
 fn is_error_swallow(lower: &str) -> bool {
-    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.contains("catch{}")
-        || compact.contains("catch(){}")
-        || compact.ends_with("except:pass")
-        || compact.ends_with("exceptexception:pass")
+    let stripped = strip_comments_and_strings(lower);
+    let trimmed = stripped.trim();
+    if let Some(after_except) = trimmed.strip_prefix("except")
+        && after_except.starts_with(|c: char| c == ':' || c.is_ascii_whitespace())
+        && let Some(before_pass) = after_except.strip_suffix("pass")
+        && before_pass.trim_end().ends_with(':')
+    {
+        return true;
+    }
+
+    let compact: String = stripped.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains("catch{}") {
+        return true;
+    }
+
+    let mut rest = compact.as_str();
+    while let Some(idx) = rest.find("catch(") {
+        let after_open = &rest[idx + "catch(".len()..];
+        let mut depth = 1usize;
+        let mut close_idx = None;
+        for (i, ch) in after_open.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close_idx = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close_idx else {
+            break;
+        };
+        if after_open[close + 1..].starts_with("{}") || after_open[..close].ends_with("=>{}") {
+            return true;
+        }
+        rest = &after_open[close + 1..];
+    }
+    false
 }
 
 fn has_guard_token(line: &str) -> bool {
@@ -1055,5 +1309,202 @@ path_contains = ["old_config.toml"]
         assert_eq!(auth.path, "src/auth.rs");
         assert_eq!(auth.score, 40);
         assert_eq!(auth.level, RiskLevel::Medium);
+    }
+
+    #[test]
+    fn diffrisk_config_cannot_be_ignored_disabled_or_zero_weighted() {
+        let mut cfg = Config::parse_toml(
+            r#"
+ignore = [".diffrisk.toml", "configs/policy.toml"]
+disable = ["path/diffrisk-config", "path/config"]
+
+[weights]
+"path/diffrisk-config" = 0
+"#,
+        )
+        .expect("valid config");
+        cfg.source_path = Some("configs/policy.toml".to_string());
+
+        let default_cfg_file =
+            make_single_file_diff(".diffrisk.toml", &["ignore = [\"src/auth\"]"], &[]);
+        let custom_cfg_file =
+            make_single_file_diff("configs/policy.toml", &["disable = [\"path/auth\"]"], &[]);
+
+        let result = assess_diff_with_config(&[default_cfg_file, custom_cfg_file], &cfg);
+        assert_eq!(result.level, RiskLevel::High);
+        assert_eq!(result.score, 60);
+        assert_eq!(result.files.len(), 2);
+        for file in &result.files {
+            assert_eq!(file.level, RiskLevel::High);
+            assert_eq!(file.score, 60);
+            assert!(
+                file.findings
+                    .iter()
+                    .any(|f| f.rule_id == "path/diffrisk-config" && f.points == 60)
+            );
+        }
+    }
+
+    #[test]
+    fn detects_sql_rls_and_privilege_changes_outside_comments() {
+        for (stmt, expected_score) in [
+            (
+                "CREATE FUNCTION f() RETURNS void LANGUAGE sql SECURITY DEFINER AS $$ $$;",
+                70,
+            ),
+            // Also triggers `line/sql-no-lock-timeout` (30): 35 + 35 + 30 = 100.
+            ("ALTER TABLE users DISABLE ROW LEVEL SECURITY;", 100),
+            ("DROP POLICY IF EXISTS users_read ON users;", 70),
+            (
+                "CREATE POLICY users_read ON users FOR SELECT USING (true);",
+                70,
+            ),
+            ("ALTER POLICY users_read ON users USING (true);", 70),
+            ("GRANT ALL ON users TO authenticated;", 70),
+            ("GRANT EXECUTE ON FUNCTION f() TO authenticated;", 70),
+        ] {
+            let sql = make_single_file_diff("migrations/004_rls.sql", &[stmt], &[]);
+            let a = assess_file(&sql);
+            assert_eq!(a.level, RiskLevel::High, "expected HIGH for: {stmt}");
+            assert_eq!(a.score, expected_score, "unexpected score for: {stmt}");
+            assert!(
+                a.findings
+                    .iter()
+                    .any(|f| f.rule_id == "line/sql-rls-privilege"),
+                "missing line/sql-rls-privilege for: {stmt}"
+            );
+        }
+
+        let commented = make_single_file_diff(
+            "migrations/005_comment.sql",
+            &[
+                "-- DROP POLICY old_policy ON users;",
+                "/* DROP POLICY old ON t; */",
+            ],
+            &[],
+        );
+        assert!(
+            !assess_file(&commented)
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "line/sql-rls-privilege")
+        );
+
+        for stmt in [
+            "CREATE FUNCTION f() RETURNS void LANGUAGE sql SECURITY  DEFINER AS $$ $$;",
+            "ALTER TABLE users NO FORCE ROW LEVEL SECURITY;",
+            "ALTER ROLE app WITH BYPASSRLS;",
+            "GRANT SELECT ON users TO anon;",
+        ] {
+            let sql = make_single_file_diff("migrations/006_rls.sql", &[stmt], &[]);
+            assert!(
+                assess_file(&sql)
+                    .findings
+                    .iter()
+                    .any(|f| f.rule_id == "line/sql-rls-privilege"),
+                "missing line/sql-rls-privilege for: {stmt}"
+            );
+        }
+    }
+
+    #[test]
+    fn renamed_diffrisk_config_stays_protected_even_when_ignored() {
+        let cfg = Config::parse_toml(r#"ignore = ["*.txt"]"#).expect("valid config");
+        let raw = "\
+diff --git a/.diffrisk.toml b/notes.txt
+similarity index 100%
+rename from .diffrisk.toml
+rename to notes.txt
+";
+        let files = parse_diff(raw);
+        let result = assess_diff_with_config(&files, &cfg);
+        assert_eq!(result.level, RiskLevel::High);
+        assert_eq!(result.score, 60);
+        assert_eq!(result.files.len(), 1);
+        assert!(
+            result.files[0]
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "path/diffrisk-config" && f.points == 60)
+        );
+    }
+
+    #[test]
+    fn ignores_db_exec_but_flags_dynamic_execution() {
+        let sqlite = make_single_file_diff(
+            "src/store.ts",
+            &[
+                "this.db.exec(schema);",
+                "this._db.exec('PRAGMA wal_checkpoint(TRUNCATE)');",
+                "await conn.exec(sql);",
+                "db_exec(q);",
+                "sql_exec(q);",
+                "// eval(commented)",
+            ],
+            &[],
+        );
+        assert!(
+            !assess_file(&sqlite)
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "line/unsafe-exec")
+        );
+
+        for line in [
+            "exec(userCmd);",
+            "exec (cmd);",
+            "ssh.client.exec(cmd);",
+            "docker.client.exec(cmd);",
+            "this.db.exec(ok); exec(bad);",
+            "const fn = new  Function('return 1');",
+            "eval (x);",
+            "unsafe{ do_thing(); }",
+        ] {
+            let file = make_single_file_diff("src/runner.ts", &[line], &[]);
+            assert!(
+                assess_file(&file)
+                    .findings
+                    .iter()
+                    .any(|f| f.rule_id == "line/unsafe-exec"),
+                "expected line/unsafe-exec for: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn surfaces_empty_catch_variants_at_medium_without_false_positives() {
+        for line in [
+            "} catch {}",
+            "} catch { }",
+            "} catch (err) {}",
+            ".catch(() => {})",
+            "catch (e: Foo<(a) => void>) {}",
+            "except Exception as e: pass",
+            "except ValueError: pass # ignore",
+        ] {
+            let file = make_single_file_diff("src/storage.ts", &[line], &[]);
+            let a = assess_file(&file);
+            assert_eq!(a.level, RiskLevel::Medium, "expected MED for: {line}");
+            assert!(
+                a.findings.iter().any(|f| f.rule_id == "line/error-swallow"),
+                "missing line/error-swallow for: {line}"
+            );
+        }
+
+        for line in [
+            "} catch (err) { logger.warn(err); }",
+            "foo(); // catch {}",
+            "let s = \"catch {}\";",
+            "except ValueError: log(e)",
+        ] {
+            let handled = make_single_file_diff("src/storage.ts", &[line], &[]);
+            assert!(
+                !assess_file(&handled)
+                    .findings
+                    .iter()
+                    .any(|f| f.rule_id == "line/error-swallow"),
+                "unexpected line/error-swallow for: {line}"
+            );
+        }
     }
 }

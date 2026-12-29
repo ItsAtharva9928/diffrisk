@@ -148,10 +148,13 @@ runs:
         set -euo pipefail
 
         if [ -n "${INPUT_BASE}" ] && [ -n "${INPUT_HEAD}" ]; then
+          BASE_REF="${INPUT_BASE}"
           RANGE="${INPUT_BASE}...${INPUT_HEAD}"
         elif [ -n "${PR_BASE}" ] && [ -n "${PR_HEAD}" ]; then
+          BASE_REF="${PR_BASE}"
           RANGE="${PR_BASE}...${PR_HEAD}"
         else
+          BASE_REF="HEAD~1"
           RANGE="HEAD~1...HEAD"
         fi
 
@@ -165,8 +168,95 @@ runs:
         if [ -n "${INPUT_MAX_FILES}" ]; then
           ARGS+=(--max-files "${INPUT_MAX_FILES}")
         fi
-        if [ -n "${INPUT_CONFIG}" ]; then
-          ARGS+=(--config "${INPUT_CONFIG}")
+
+        # Load config from BASE_REF so a PR cannot weaken its own risk gate.
+        # Write an empty file when missing on BASE_REF so load_default never reads
+        # a newly added .diffrisk.toml from the PR head checkout.
+        if ! git rev-parse --verify "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+          echo "::error::Invalid base ref '${BASE_REF}' (expected a valid git commit)."
+          exit 1
+        fi
+
+        collapse_path() {
+          local raw="$1" is_abs=0
+          [[ "${raw}" == /* ]] && is_abs=1
+          local -a out=()
+          local -a parts=()
+          local IFS='/'
+          read -r -a parts <<< "${raw}"
+          local seg
+          for seg in ${parts[@]+"${parts[@]}"}; do
+            case "${seg}" in
+              ""|".") continue ;;
+              "..")
+                if [ "${#out[@]}" -gt 0 ] && [ "${out[${#out[@]}-1]}" != ".." ]; then
+                  unset 'out[${#out[@]}-1]'
+                elif [ "${is_abs}" -eq 0 ]; then
+                  out+=("..")
+                fi
+                ;;
+              *) out+=("${seg}") ;;
+            esac
+          done
+          local joined=""
+          for seg in ${out[@]+"${out[@]}"}; do
+            joined="${joined:+${joined}/}${seg}"
+          done
+          if [ "${is_abs}" -eq 1 ]; then
+            printf '/%s' "${joined}"
+          else
+            printf '%s' "${joined}"
+          fi
+        }
+
+        CFG_PATH="${INPUT_CONFIG:-.diffrisk.toml}"
+        CFG_PATH="${CFG_PATH//\\//}"
+        if [[ "${CFG_PATH}" =~ ^[A-Za-z]: ]]; then
+          echo "::error::Config path '${INPUT_CONFIG}' must not use a Windows drive prefix."
+          exit 1
+        fi
+        CFG_PATH="$(collapse_path "${CFG_PATH}")"
+
+        if [[ "${CFG_PATH}" == /* ]]; then
+          WS_DIR="${GITHUB_WORKSPACE:-$PWD}"
+          WS_DIR="$(collapse_path "${WS_DIR//\\//}")"
+          if [ "${CFG_PATH}" = "${WS_DIR}" ]; then
+            echo "::error::Config path '${INPUT_CONFIG}' points to workspace root, not a file."
+            exit 1
+          elif [[ "${CFG_PATH}" == "${WS_DIR}/"* ]]; then
+            CFG_PATH="${CFG_PATH#"${WS_DIR}/"}"
+          fi
+        fi
+
+        if [[ "${CFG_PATH}" == /* ]]; then
+          ARGS+=(--config "${CFG_PATH}")
+        else
+          if [ -z "${CFG_PATH}" ] || [ "${CFG_PATH}" = ".." ] || [[ "${CFG_PATH}" == ../* ]]; then
+            echo "::error::Config path '${INPUT_CONFIG}' escapes repository root."
+            exit 1
+          fi
+          CFG_TMP="${RUNNER_TEMP}/diffrisk-base-config.toml"
+          OBJ_TYPE="$(git cat-file -t "${BASE_REF}:${CFG_PATH}" 2>/dev/null || true)"
+          case "${OBJ_TYPE}" in
+            blob)
+              OBJ_MODE="$(git --literal-pathspecs ls-tree "${BASE_REF}" -- "${CFG_PATH}" 2>/dev/null | awk 'NR==1 {print $1}')"
+              if [ "${OBJ_MODE}" != "100644" ] && [ "${OBJ_MODE}" != "100755" ]; then
+                echo "::error::Config path '${CFG_PATH}' on ${BASE_REF} has unsupported mode '${OBJ_MODE}' (symlinks are rejected)."
+                exit 1
+              fi
+              git show "${BASE_REF}:${CFG_PATH}" > "${CFG_TMP}"
+              ;;
+            "")
+              : > "${CFG_TMP}"
+              ;;
+            *)
+              echo "::error::Config path '${CFG_PATH}' on ${BASE_REF} is a ${OBJ_TYPE}, not a regular file."
+              exit 1
+              ;;
+          esac
+          # Pass the repo-relative path via env var so v0.1.1+ protects it without breaking v0.1.0 CLI flags.
+          export DIFFRISK_PROTECTED_CONFIG="${CFG_PATH}"
+          ARGS+=(--config "${CFG_TMP}")
         fi
         ARGS+=("${RANGE}")
 

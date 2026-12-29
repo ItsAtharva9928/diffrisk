@@ -24,6 +24,9 @@ pub struct Config {
     pub weights: BTreeMap<String, u16>,
     /// Team-specific custom rules.
     pub rules: Vec<CustomRule>,
+    /// Normalized path of the active config file (never parsed from TOML).
+    #[serde(skip)]
+    pub source_path: Option<String>,
 }
 
 /// One user-defined rule in `[[rules]]` inside `.diffrisk.toml`.
@@ -57,7 +60,15 @@ impl Config {
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
         let content = fs::read_to_string(path)
             .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
-        Self::parse_toml(&content).map_err(|err| format!("invalid {}: {err}", path.display()))
+        let mut config = Self::parse_toml(&content)
+            .map_err(|err| format!("invalid {}: {err}", path.display()))?;
+        config.set_source_path(&path.to_string_lossy());
+        Ok(config)
+    }
+
+    /// Sets `source_path` to the normalized form of `raw`.
+    pub fn set_source_path(&mut self, raw: &str) {
+        self.source_path = Some(normalize_source_path(raw));
     }
 
     /// Parses TOML text and validates custom rules.
@@ -106,6 +117,15 @@ impl Config {
         })
     }
 
+    /// Returns `true` if `path_lower` is `.diffrisk.toml` (at any directory depth)
+    /// or matches the active `--config` file path.
+    /// Protected config files cannot be hidden by `ignore`.
+    pub fn is_protected_config(&self, path_lower: &str) -> bool {
+        path_lower == DEFAULT_CONFIG_PATH
+            || path_lower.ends_with(&format!("/{DEFAULT_CONFIG_PATH}"))
+            || self.source_path.as_deref() == Some(path_lower)
+    }
+
     /// Returns `true` if `rule_id` is listed under `disable`.
     pub fn is_disabled(&self, rule_id: &str) -> bool {
         self.disable.iter().any(|id| id == rule_id)
@@ -115,6 +135,43 @@ impl Config {
     pub fn weight_for(&self, rule_id: &str, default_points: u16) -> u16 {
         self.weights.get(rule_id).copied().unwrap_or(default_points)
     }
+}
+
+/// Normalizes a config path: converts `\` to `/`, collapses `.`/`..` segments,
+/// strips the current working directory prefix when inside cwd, and lowercases.
+pub fn normalize_source_path(raw: &str) -> String {
+    let slashed = raw.replace('\\', "/");
+    let is_abs = slashed.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in slashed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if !matches!(parts.last(), Some(&"..")) && (is_abs || !parts.is_empty()) {
+                    parts.pop();
+                } else if !is_abs {
+                    parts.push("..");
+                }
+            }
+            _ => parts.push(seg),
+        }
+    }
+    let mut normalized = if is_abs {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    };
+    if let Ok(cwd) = std::env::current_dir() {
+        let cwd_str = cwd.to_string_lossy().replace('\\', "/");
+        let cwd_prefix = format!("{}/", cwd_str.trim_end_matches('/'));
+        if normalized
+            .get(..cwd_prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(&cwd_prefix))
+        {
+            normalized = normalized[cwd_prefix.len()..].to_string();
+        }
+    }
+    normalized.to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -163,5 +220,29 @@ points = 10
 summary = "no matchers"
 "#;
         assert!(Config::parse_toml(missing_matchers).is_err());
+    }
+
+    #[test]
+    fn normalizes_source_path_variants() {
+        assert_eq!(
+            normalize_source_path("././.diffrisk.toml"),
+            ".diffrisk.toml"
+        );
+        assert_eq!(
+            normalize_source_path("a/../configs/Policy.toml"),
+            "configs/policy.toml"
+        );
+        assert_eq!(
+            normalize_source_path(r"configs\.diffrisk.toml"),
+            "configs/.diffrisk.toml"
+        );
+        assert_eq!(normalize_source_path("../escape.toml"), "../escape.toml");
+
+        let cwd = std::env::current_dir().expect("cwd");
+        let abs_inside = cwd.join("configs").join("policy.toml");
+        assert_eq!(
+            normalize_source_path(&abs_inside.to_string_lossy()),
+            "configs/policy.toml"
+        );
     }
 }
