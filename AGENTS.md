@@ -51,6 +51,19 @@ Full tracked checklist lives in [`ROADMAP.md`](ROADMAP.md). Summary:
 6. `main.rs` — wire `git diffrisk`, stdin pager mode, `--max-risk` / `--max-files`, and `drift <sha>..HEAD`.
 7. Dogfood on real OSS diffs, calibrate noisy rules, write `README.md` + `CONTRIBUTING.md` + CI.
 
+## Git & PR Workflow
+
+All code changes go through Pull Requests (even for solo maintainers):
+
+1. Branch from `main`: `git checkout -b <type>/<short-slug>` (e.g. `fix/issue-6-config-bypass`).
+2. Keep commits small and focused using Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `ci:`, `chore:`).
+3. Push the branch and open a PR using `.github/PULL_REQUEST_TEMPLATE.md`; include `Fixes #<issue>` in the body so GitHub auto-closes it on merge.
+4. Wait for CI (`fmt`, `clippy`, `test`) to pass.
+5. **Squash and merge** into `main`, then delete the branch.
+6. Releases: bump `Cargo.toml` via a `chore(release): vX.Y.Z` PR, merge, then push the annotated tag `vX.Y.Z` on `main`.
+
+> Branch protection while solo: require PR + green `CI`, with `0` required approving reviews so the sole maintainer is never blocked. Raise approvals to `1` once a co-maintainer joins.
+
 ## Verification
 
 - Run focused checks after each step (`cargo test <module>` or `cargo run -- ...`).
